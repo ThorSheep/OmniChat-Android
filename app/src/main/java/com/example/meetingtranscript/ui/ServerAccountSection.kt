@@ -25,12 +25,6 @@ import com.example.meetingtranscript.presentation.AccountUiState
 import com.example.meetingtranscript.presentation.AccountViewModel
 
 /** Optional form shortcuts; selecting one never creates a profile or changes an existing endpoint. */
-private data class ServerPreset(val name: String, val baseUrl: String)
-
-private val serverPresets = listOf(
-    ServerPreset("OmniChat 測試伺服器", "https://ours-dover-slots-convenience.trycloudflare.com/"),
-)
-
 @Composable
 fun ServerAccountSection(state: AccountUiState, model: AccountViewModel) {
     var editorVisible by remember { mutableStateOf(false) }
@@ -42,7 +36,7 @@ fun ServerAccountSection(state: AccountUiState, model: AccountViewModel) {
     var loginEmail by remember(state.selectedId) { mutableStateOf("") }
     state.pendingChangeCount?.let { count ->
         AlertDialog(onDismissRequest = model::cancelChange, title = { Text("還有 $count 段文字未送出") },
-            text = { Text("收音已停止。繼續後文字仍保留於原帳號、伺服器與討論室；重新加入原討論室後才能重送。") },
+            text = { Text("收音已停止。文字仍保留於原帳號、伺服器與討論室，不會改送其他目的地。移除伺服器後不會自動補送；若希望先完成送出，請取消。") },
             confirmButton = { TextButton(onClick = model::confirmChange) { Text("保留資料並繼續") } },
             dismissButton = { TextButton(onClick = model::cancelChange) { Text("取消") } })
     }
@@ -130,10 +124,20 @@ fun ServerAccountSection(state: AccountUiState, model: AccountViewModel) {
         }, confirmButton = { TextButton(onClick = { actions = null }) { Text("關閉") } })
     }
     deleting?.let { profile ->
-        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("移除伺服器？") },
-            text = { Text("將登出並移除「${profile.displayName}」的本機連線設定，保留本機逐字稿。") },
-            confirmButton = { TextButton(onClick = { deleting = null; model.remove(profile) }) { Text("確認移除") } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } })
+        AlertDialog(onDismissRequest = { if (!state.busy) deleting = null }, title = { Text("移除伺服器？") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("移除「${profile.displayName}」的本機設定與登入憑證，保留逐字稿及待送文字。移除後，待送文字不會自動補送。")
+                    FilledTonalButton(enabled = !state.busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                        deleting = null; model.remove(profile)
+                    }) { Text("登出並移除") }
+                    OutlinedButton(enabled = !state.busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                        deleting = null; model.remove(profile, localOnly = true)
+                    }) { Text("僅從本機移除") }
+                    Text("若伺服器已失效，可僅從本機移除；不會連線，也無法確認遠端已登出。", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(enabled = !state.busy, onClick = { deleting = null }) { Text("取消") } })
     }
     if (editorVisible) {
         ServerEditor(editing, state.busy, state.message, { editorVisible = false }) { name, url ->
@@ -207,6 +211,11 @@ private fun AccountEditDialog(mode: String, initialName: String, busy: Boolean, 
 
 @Composable
 private fun ServerEditor(profile: ServerProfile?, busy: Boolean, error: String?, dismiss: () -> Unit, save: (String, String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val presetResult = remember(context) {
+        runCatching { com.example.meetingtranscript.data.platform.ServerPresetCatalog.load(context) }
+    }
+    val serverPresets = presetResult.getOrDefault(emptyList())
     var name by remember(profile?.id) { mutableStateOf(profile?.displayName.orEmpty()) }
     var url by remember(profile?.id) { mutableStateOf(profile?.baseUrl.orEmpty()) }
     var presetsExpanded by remember(profile?.id) { mutableStateOf(false) }
@@ -214,7 +223,7 @@ private fun ServerEditor(profile: ServerProfile?, busy: Boolean, error: String?,
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (profile == null) {
                 Box(Modifier.fillMaxWidth()) {
-                    OutlinedButton(enabled = !busy, onClick = { presetsExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(enabled = !busy && serverPresets.isNotEmpty(), onClick = { presetsExpanded = true }, modifier = Modifier.fillMaxWidth()) {
                         Text("選擇預設伺服器", Modifier.weight(1f))
                         Icon(Icons.Outlined.ArrowDropDown, contentDescription = null)
                     }
@@ -235,6 +244,9 @@ private fun ServerEditor(profile: ServerProfile?, busy: Boolean, error: String?,
                     }
                 }
                 Text("也可自行輸入名稱及網址；預設測試網址可能隨 Tunnel 更新。", style = MaterialTheme.typography.bodySmall)
+                if (presetResult.isFailure) Text("預設伺服器清單無法讀取，請手動輸入名稱與 API 網址。",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                else if (serverPresets.isEmpty()) Text("目前沒有預設伺服器，請手動輸入。", style = MaterialTheme.typography.bodySmall)
             }
             OutlinedTextField(name, { name = it }, label = { Text("伺服器名稱") }, singleLine = true, enabled = !busy)
             OutlinedTextField(url, { url = it }, label = { Text("API HTTPS 網址") }, singleLine = true, enabled = !busy,

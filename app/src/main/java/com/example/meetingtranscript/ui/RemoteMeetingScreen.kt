@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -25,7 +26,8 @@ import com.example.meetingtranscript.domain.*
 import com.example.meetingtranscript.presentation.AccountUiState
 import com.example.meetingtranscript.presentation.MeetingStatus
 import com.example.meetingtranscript.presentation.MeetingUiState
-import java.util.Locale
+import com.example.meetingtranscript.presentation.RoomEntryAction
+import com.example.meetingtranscript.presentation.RoomEntryStatus
 
 /** Navigation changes visibility. Membership and microphone changes require explicit actions. */
 @Composable
@@ -33,20 +35,23 @@ fun RemoteMeetingScreen(
     account: AccountUiState, meeting: MeetingUiState, discussionVisible: Boolean, isForeground: Boolean = true,
     onSettings: () -> Unit, onMinimize: () -> Unit, onOpenDiscussion: () -> Unit, onLegacy: () -> Unit,
     onReload: () -> Unit, onJoin: (String) -> Unit, onLeave: () -> Unit,
-    onAdd: (String) -> Unit, onRemove: (String) -> Unit,
+    onAdd: (RoomEntryAction) -> Unit, onRemove: (String) -> Unit,
     onScanQr: ((String?, String?) -> Unit) -> Unit,
     discussion: RemoteDiscussionState, transcript: DiscussionTranscriptState,
     onStart: () -> Unit, onStop: () -> Unit, onRetry: () -> Unit,
     onConfirmChange: () -> Unit, onCancelChange: () -> Unit, onHistory: () -> Unit,
 ) {
     val user = (account.auth as? AuthState.SignedIn)?.user
-    val identity = "${account.selectedId}:${user?.id}"
+    val identity = "${account.selectedId}:${user?.id}:${account.selected?.baseUrl}"
     var inputVisible by remember(identity) { mutableStateOf(false) }
-    var pendingAdd by remember(identity) { mutableStateOf(false) }
-    var code by remember(identity) { mutableStateOf("") }
+    val code = meeting.entry.code
+    val entryStatus = meeting.entry.status
+    val preview = (entryStatus as? RoomEntryStatus.Ready)?.room
+    val entryError = (entryStatus as? RoomEntryStatus.Failed)?.message
     var scanning by remember(identity) { mutableStateOf(false) }
     var scanMessage by remember(identity) { mutableStateOf<String?>(null) }
     val scanAllowed by rememberUpdatedState(isForeground && inputVisible)
+    val scanIdentity by rememberUpdatedState(identity)
     var menuId by remember(identity) { mutableStateOf<String?>(null) }
     var confirmJoin by remember(identity) { mutableStateOf<SavedDiscussionRoom?>(null) }
     var confirmRemove by remember(identity) { mutableStateOf<SavedDiscussionRoom?>(null) }
@@ -115,11 +120,16 @@ fun RemoteMeetingScreen(
         if (transcript.visible && matchingTarget && isForeground) DiscussionTranscriptPanel(discussion, transcript, user?.id, canStart, onStart, onStop)
         }
     } else {
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+        val listState = rememberLazyListState()
+        LaunchedEffect(meeting.message, isForeground) {
+            if (isForeground && meeting.message != null) listState.animateScrollToItem(0)
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 24.dp), state = listState, verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(vertical = 20.dp)) {
             item {
                 Text("討論室", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text("選擇討論室，開始下一次討論。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                meeting.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             when {
                 account.selected == null -> item { Button(onClick = onSettings) { Text("設定伺服器") } }
@@ -145,7 +155,9 @@ fun RemoteMeetingScreen(
                         }
                     }
                     item {
-                        Button(enabled = ready, onClick = { code = ""; scanMessage = null; inputVisible = true }) { Text("新增討論室入口") }
+                        Button(enabled = ready, onClick = {
+                            onAdd(RoomEntryAction.Reset); scanMessage = null; inputVisible = true
+                        }) { Text("新增討論室入口") }
                         Text("保存常用代碼，一次只加入一個討論室。", style = MaterialTheme.typography.bodySmall)
                     }
                     val entries = meeting.saved.entries.filterNot { room != null && (room.id == it.roomId || room.code == it.code) }
@@ -173,7 +185,6 @@ fun RemoteMeetingScreen(
             }
             item {
                 if (account.busy || meeting.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                meeting.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (identityMatches) TextButton(enabled = ready, onClick = onReload) { Text("更新狀態") }
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 TextButton(onClick = onLegacy) { Text("舊測試討論室") }
@@ -189,35 +200,55 @@ fun RemoteMeetingScreen(
                 Text("加入時成員快照：${discussion.members.size} 人，包含不在線的成員。", style = MaterialTheme.typography.bodySmall)
             }
         }, confirmButton = { TextButton(onClick = { membersVisible = false }) { Text("關閉") } })
-    if (isForeground && inputVisible && identityMatches) AlertDialog(onDismissRequest = { if (!meeting.busy) inputVisible = false },
+    if (isForeground && inputVisible && identityMatches) AlertDialog(onDismissRequest = {
+        if (!meeting.busy) { onAdd(RoomEntryAction.Reset); inputVisible = false }
+    },
         title = { Text("新增討論室入口") }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(code, { code = it.trim().uppercase(Locale.ROOT) }, label = { Text("六碼代碼") }, singleLine = true, enabled = ready)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(code, { onAdd(RoomEntryAction.EditCode(it)); scanMessage = null },
+                    label = { Text("六碼代碼") }, singleLine = true, enabled = ready && !scanning,
+                    isError = entryError != null,
+                    supportingText = { Text(entryError ?: "請輸入六碼英數代碼，再查詢討論室名稱。") })
                 TextButton(enabled = ready && !scanning, onClick = {
                     scanning = true
                     scanMessage = null
+                    val requestedIdentity = identity
                     onScanQr { raw, error ->
                         scanning = false
-                        if (scanAllowed) {
+                        if (scanAllowed && scanIdentity == requestedIdentity) {
                             if (error != null) scanMessage = error
                             else if (raw != null) {
                                 val parsed = RoomQrCodeParser.parse(raw)
                                 if (parsed == null) scanMessage = "這不是有效的 OmniChat 討論室 QR Code。"
-                                else { code = parsed; scanMessage = "已填入代碼，請確認目前伺服器後儲存。" }
+                                else {
+                                    onAdd(RoomEntryAction.EditCode(parsed))
+                                    scanMessage = "已填入代碼，請查詢並確認討論室名稱。"
+                                }
                             }
                         }
                     }
                 }) { Text(if (scanning) "正在掃描…" else "掃描 QR Code") }
                 scanMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                Text("僅保存在本機；首次加入後取得正式名稱。")
-                meeting.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                OutlinedButton(enabled = ready && !scanning && entryStatus != RoomEntryStatus.Checking,
+                    onClick = { scanMessage = null; onAdd(RoomEntryAction.Lookup) }) {
+                    Text(if (entryStatus == RoomEntryStatus.Checking) "查詢中…" else "查詢討論室")
+                }
+                if (entryStatus == RoomEntryStatus.Checking) LinearProgressIndicator(Modifier.fillMaxWidth())
+                preview?.let { roomPreview ->
+                    Text(roomPreview.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("代碼 ${roomPreview.code} · 進行中", style = MaterialTheme.typography.bodySmall)
+                }
+                Text("查詢不會加入討論室；儲存後仍須點選入口確認加入。", style = MaterialTheme.typography.bodySmall)
             }
-        }, confirmButton = { TextButton(enabled = ready, onClick = { pendingAdd = true; onAdd(code) }) { Text("儲存") } },
-        dismissButton = { TextButton(enabled = !meeting.busy, onClick = { inputVisible = false }) { Text("取消") } })
-    LaunchedEffect(meeting.status, meeting.saved.entries, meeting.message, pendingAdd) {
-        if (pendingAdd && meeting.status == MeetingStatus.Idle) {
-            if (meeting.message == null && meeting.saved.entries.any { it.code == code.trim().uppercase(Locale.ROOT) }) inputVisible = false
-            pendingAdd = false
+        }, confirmButton = { TextButton(enabled = ready && !scanning && preview != null && preview.code == code,
+            onClick = { onAdd(RoomEntryAction.Save) }) { Text(if (meeting.status == MeetingStatus.Saving) "儲存中…" else "儲存") } },
+        dismissButton = { TextButton(enabled = !meeting.busy, onClick = {
+            onAdd(RoomEntryAction.Reset); inputVisible = false
+        }) { Text("取消") } })
+    LaunchedEffect(entryStatus, isForeground) {
+        if (isForeground && inputVisible && entryStatus is RoomEntryStatus.Saved) {
+            inputVisible = false
+            onAdd(RoomEntryAction.Reset)
         }
     }
     confirmJoin?.let { entry ->

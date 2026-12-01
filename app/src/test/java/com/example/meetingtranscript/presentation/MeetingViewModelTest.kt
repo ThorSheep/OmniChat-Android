@@ -31,11 +31,20 @@ class MeetingViewModelTest {
     private class FakeMeetings : MeetingRepository {
         val rooms = mutableMapOf<String, RemoteMeetingRoom>()
         var joins = 0
+        var leaves = 0
+        var lookups = 0
+        var lookupError: Exception? = null
+        var lookupAction: (suspend (String, String) -> RemoteRoomPreview)? = null
         var lastCode: String? = null
         var joinError: Exception? = null
         var leaveError: Exception? = null
         var currentAction: (suspend (String) -> RemoteMeetingRoom?)? = null
         var joinAction: ((String, String) -> RemoteMeetingRoom)? = null
+        override suspend fun lookup(serverId: String, code: String): RemoteRoomPreview {
+            lookups++
+            lookupError?.let { throw it }
+            return lookupAction?.invoke(serverId, code) ?: preview(code)
+        }
         override suspend fun current(serverId: String): RemoteMeetingRoom? =
             currentAction?.invoke(serverId) ?: rooms[serverId]
         override suspend fun join(serverId: String, code: String): RemoteMeetingRoom {
@@ -45,6 +54,7 @@ class MeetingViewModelTest {
             return (joinAction?.invoke(serverId, code) ?: room("room-$serverId")).also { rooms[serverId] = it }
         }
         override suspend fun leave(serverId: String, roomId: String) {
+            leaves++
             leaveError?.let { throw it }
             rooms.remove(serverId)
         }
@@ -181,15 +191,28 @@ class MeetingViewModelTest {
         withTimeout(3000) { state.first { !it.busy } }
     }
 
+    private suspend fun MeetingViewModel.lookupCode(code: String) {
+        add(RoomEntryAction.EditCode(code))
+        add(RoomEntryAction.Lookup)
+        withTimeout(3000) { state.first { it.entry.status != RoomEntryStatus.Checking } }
+    }
+
+    private suspend fun MeetingViewModel.saveBookmark(code: String) {
+        lookupCode(code)
+        assertTrue(state.value.entry.status is RoomEntryStatus.Ready)
+        add(RoomEntryAction.Save)
+        awaitIdle()
+    }
+
     @Test fun addingBookmarksDoesNotJoinAndSurvivesViewModelRecreation() = runBlocking {
         val remote = FakeMeetings()
         val saved = FakeSaved()
         val model = MeetingViewModel(remote, saved, this)
         model.bind("a", "user")
         model.awaitIdle()
-        model.add(" anms8r ")
+        model.saveBookmark(" anms8r ")
         model.awaitIdle()
-        model.add("BCH789")
+        model.saveBookmark("BCH789")
         model.awaitIdle()
         assertEquals(0, remote.joins)
         assertNull(model.state.value.room)
@@ -205,9 +228,9 @@ class MeetingViewModelTest {
         val model = MeetingViewModel(FakeMeetings(), FakeSaved(), this)
         model.bind("a", "user-one")
         model.awaitIdle()
-        model.add("ANMS8R")
+        model.saveBookmark("ANMS8R")
         model.awaitIdle()
-        model.add("anms8r")
+        model.saveBookmark("anms8r")
         model.awaitIdle()
         assertEquals(1, model.state.value.saved.entries.size)
         assertNotNull(model.state.value.message)
@@ -229,9 +252,9 @@ class MeetingViewModelTest {
         val model = MeetingViewModel(remote, FakeSaved(), this)
         model.bind("a", "user")
         model.awaitIdle()
-        model.add("ANMS8R")
+        model.saveBookmark("ANMS8R")
         model.awaitIdle()
-        model.add("BCH789")
+        model.saveBookmark("BCH789")
         model.awaitIdle()
         model.join("ANMS8R")
         model.awaitIdle()
@@ -304,7 +327,191 @@ class MeetingViewModelTest {
         } finally { sender.pause(); ioScope.cancel() }
     }
 
+    @Test fun lookupPreviewsNameBeforeSavingWithoutJoiningOrChangingRecentRoom() = runBlocking {
+        val remote = FakeMeetings().apply { rooms["a"] = room("original") }
+        val saved = FakeSaved()
+        val model = MeetingViewModel(remote, saved, this)
+        model.bind("a", "user")
+        model.awaitIdle()
+        val recent = model.state.value.saved.recentId
+        val before = model.state.value.saved.entries
+        model.lookupCode(" bch789 ")
+        val found = (model.state.value.entry.status as RoomEntryStatus.Ready).room
+        assertEquals("名稱-BCH789", found.name)
+        assertEquals(before, model.state.value.saved.entries)
+        assertEquals("original", model.state.value.room?.id)
+        assertEquals(0, remote.joins)
+        assertEquals(0, remote.leaves)
+        model.add(RoomEntryAction.Save)
+        model.awaitIdle()
+        val entry = model.state.value.saved.entries.single { it.code == "BCH789" }
+        assertEquals(found.id, entry.roomId)
+        assertEquals(found.name, entry.name)
+        assertEquals(recent, model.state.value.saved.recentId)
+        assertTrue(model.state.value.entry.status is RoomEntryStatus.Saved)
+    }
+
+    @Test fun invalidFormatCannotBeLookedUpOrSaved() = runBlocking {
+        val remote = FakeMeetings()
+        val model = MeetingViewModel(remote, FakeSaved(), this)
+        model.bind("a", "user")
+        model.awaitIdle()
+        model.lookupCode("0O1IL2")
+        assertTrue(model.state.value.entry.status is RoomEntryStatus.Failed)
+        assertEquals(0, remote.lookups)
+        model.add(RoomEntryAction.Save)
+        assertTrue(model.state.value.entry.status is RoomEntryStatus.Failed)
+        assertTrue(model.state.value.saved.entries.isEmpty())
+    }
+
+    @Test fun lookupFailuresRemainInFormWithoutSavingOrChangingMembership() = runBlocking {
+        val remote = FakeMeetings().apply { rooms["a"] = room("original") }
+        val model = MeetingViewModel(remote, FakeSaved(), this)
+        model.bind("a", "user")
+        model.awaitIdle()
+        val before = model.state.value.saved
+        for (error in listOf(AuthApiException("ROOM_NOT_FOUND"), AuthApiException("ROOM_CLOSED"),
+            AuthApiException("VALIDATION_FAILED"), AuthApiException("RATE_LIMITED"), IOException("offline"))) {
+            remote.lookupError = error
+            model.lookupCode("BCH789")
+            val failure = model.state.value.entry.status as RoomEntryStatus.Failed
+            assertTrue(failure.message.isNotBlank())
+            assertEquals(before, model.state.value.saved)
+            assertEquals("original", model.state.value.room?.id)
+            assertFalse(model.state.value.requiresLogin)
+            assertEquals(0, remote.joins)
+            assertEquals(0, remote.leaves)
+        }
+        remote.lookupError = null
+        model.lookupCode("BCH789")
+        assertTrue(model.state.value.entry.status is RoomEntryStatus.Ready)
+    }
+
+    @Test fun editingAndCancellingInvalidateThePreviewAndDoNotSave() = runBlocking {
+        val model = MeetingViewModel(FakeMeetings(), FakeSaved(), this)
+        model.bind("a", "user")
+        model.awaitIdle()
+        model.lookupCode("ANMS8R")
+        model.add(RoomEntryAction.EditCode("BCH789"))
+        assertEquals(RoomEntryStatus.Idle, model.state.value.entry.status)
+        model.add(RoomEntryAction.Save)
+        assertTrue(model.state.value.saved.entries.isEmpty())
+        assertTrue(model.state.value.entry.status is RoomEntryStatus.Failed)
+        model.lookupCode("BCH789")
+        model.add(RoomEntryAction.Reset)
+        assertEquals(RoomEntryUiState(), model.state.value.entry)
+        assertTrue(model.state.value.saved.entries.isEmpty())
+    }
+
+    @Test fun lateLookupCannotReplaceEditedCodeOrANewerResult() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        val remote = FakeMeetings().apply {
+            lookupAction = { _, code ->
+                if (code == "ANMS8R") withContext(NonCancellable) {
+                    entered.complete(Unit)
+                    release.await()
+                    finished.complete(Unit)
+                    preview(code)
+                } else preview(code)
+            }
+        }
+        val model = MeetingViewModel(remote, FakeSaved(), this)
+        model.bind("a", "user")
+        model.awaitIdle()
+        model.add(RoomEntryAction.EditCode("ANMS8R"))
+        model.add(RoomEntryAction.Lookup)
+        withTimeout(3000) { entered.await() }
+        model.lookupCode("BCH789")
+        release.complete(Unit)
+        withTimeout(3000) { finished.await() }
+        assertEquals("BCH789", (model.state.value.entry.status as RoomEntryStatus.Ready).room.code)
+        model.add(RoomEntryAction.Save)
+        model.awaitIdle()
+        assertEquals("BCH789", model.state.value.saved.entries.single().code)
+    }
+
+    @Test fun lateLookupCannotCrossServerUserOrApiUrlBoundaries() = runBlocking {
+        for ((server, user, url) in listOf(
+            Triple("b", "user", "https://b.invalid"),
+            Triple("a", "other-user", "https://a.invalid"),
+            Triple("a", "user", "https://new-a.invalid"),
+        )) {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val finished = CompletableDeferred<Unit>()
+            val remote = FakeMeetings().apply {
+                lookupAction = { _, code -> withContext(NonCancellable) {
+                    entered.complete(Unit)
+                    release.await()
+                    finished.complete(Unit)
+                    preview(code)
+                } }
+            }
+            val model = MeetingViewModel(remote, FakeSaved(), this)
+            model.bind("a", "user", "https://a.invalid")
+            model.awaitIdle()
+            model.add(RoomEntryAction.EditCode("ANMS8R"))
+            model.add(RoomEntryAction.Lookup)
+            withTimeout(3000) { entered.await() }
+            model.bind(server, user, url)
+            model.awaitIdle()
+            release.complete(Unit)
+            withTimeout(3000) { finished.await() }
+            assertEquals(RoomEntryUiState(), model.state.value.entry)
+            assertTrue(model.state.value.saved.entries.isEmpty())
+            assertEquals(server, model.state.value.serverId)
+            assertEquals(user, model.state.value.userId)
+        }
+    }
+
+    @Test fun lookupAndSaveKeepRecordingAndPendingTextUntouched() = runBlocking {
+        val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val target = TranscriptDestination("a", "user", "original", "https://api.invalid")
+        val rows = java.util.concurrent.ConcurrentHashMap<String, RemoteDeliveryRecord>()
+        val store = object : RemoteDeliveryStore {
+            override fun all() = rows.values.toList()
+            override fun write(record: RemoteDeliveryRecord) { rows[record.segment.id] = record }
+        }
+        val sender = RemoteTranscriptSubmissionRepository(store, { error("offline") },
+            { throw IOException("offline") }, {}, ioScope, 10)
+        var stopped = false
+        try {
+            val remote = FakeMeetings().apply { rooms["a"] = room("original") }
+            val model = MeetingViewModel(remote, FakeSaved(), this, sender)
+            model.bind("a", "user", target.baseUrl)
+            model.awaitIdle()
+            sender.recordingStarted(target, "測試麥克風") { stopped = true; sender.recordingStopped() }
+            sender.capture(target, TranscriptSegment(text = "待送文字", startedAt = Instant.EPOCH, endedAt = Instant.EPOCH))
+            sender.partial("尚未完成的語音")
+            val before = sender.state.value
+            model.saveBookmark("BCH789")
+            assertFalse(stopped)
+            assertEquals(RemoteCaptureState.RECORDING, sender.state.value.capture)
+            assertEquals(before.target, sender.state.value.target)
+            assertEquals(before.startedAt, sender.state.value.startedAt)
+            assertEquals(before.partialText, sender.state.value.partialText)
+            assertEquals(target, store.all().single().target)
+            assertEquals(0, remote.joins)
+            assertEquals(0, remote.leaves)
+        } finally { sender.recordingStopped(); sender.pause(); ioScope.cancel() }
+    }
+
+    @Test fun revokedSessionDuringLookupFollowsExistingLoginProtection() = runBlocking {
+        val remote = FakeMeetings().apply { rooms["a"] = room("original"); lookupError = AuthApiException("SESSION_REVOKED") }
+        val model = MeetingViewModel(remote, FakeSaved(), this)
+        model.bind("a", "user")
+        model.awaitIdle()
+        model.lookupCode("BCH789")
+        assertTrue(model.state.value.requiresLogin)
+        assertNull(model.state.value.room)
+        assertTrue(model.state.value.entry.status is RoomEntryStatus.Failed)
+        assertEquals(0, remote.joins)
+    }
+
     companion object {
+        private fun preview(code: String) = RemoteRoomPreview("id-$code", "名稱-$code", code, RemoteRoomStatus.OPEN)
         private fun room(id: String) = RemoteMeetingRoom(id, "ANMS8R", "測試討論室", RemoteRoomStatus.OPEN, Instant.EPOCH, null)
     }
 }

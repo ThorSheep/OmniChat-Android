@@ -80,6 +80,8 @@ Android 串接的契約來源優先順序如下：
 .backend-reference/OmniChat
 ```
 
+使用者另行核准的最新唯讀參考為 `.backend-reference/OmniChat-latest`，本批查詢契約依該庫 `0a136e6` 的 shared schema、認證及 membership 實作核對。舊參考庫保留不動。
+
 - Android 任務不得修改、提交、啟動或部署此參考 repository。
 - 不得把參考 repository 的密鑰、`.env` 或帳密複製到 Android 專案。
 - 更新、移除或重新 clone 前必須先說明原因並取得確認。
@@ -143,9 +145,12 @@ interface TranscriptSubmissionRepository
 - 伺服器與討論室是不同概念，目標關係為 `ServerProfile -> AuthSession -> RemoteMeetingRoom`。
 - Server Profile 至少包含本機 UUID、顯示名稱及 HTTPS API base URL。
 - 新增伺服器彈窗可從集中管理的預設列表選取，目前提供使用者指定的 OmniChat Cloudflare 測試 API 網址。選取只填入表單網址，名稱空白才填入預設名稱，欄位仍可編輯；按儲存才建立 Server Profile，不自動連線或登入。預設不是最終產品端點，不覆寫已保存的伺服器；編輯既有設定沿用原 HTTPS 驗證及登出限制。
+- 預設伺服器由 `app/src/main/assets/server_presets.json` 管理，根節點為陣列，每項包含 `name`、`baseUrl`。沿用 HTTPS base URL 驗證；讀取失敗須提示且保留手動輸入。本批預設測試網址為 `https://engineer-jersey-taking-luke.trycloudflare.com/`；修改清單須重新建置發布，不自動修改既有 Server Profile。
 - 不同 Server Profile 的 token、目前房間、outbox、訊息與歷史狀態必須隔離。
 - 使用者可編輯 Quick Tunnel URL；變更 URL 不得把舊 outbox 靜默改送到新伺服器。
 - 連線前可唯讀檢查 `/health` 與 `/ready`，但健康檢查失敗不得遺失本機資料。
+- 移除伺服器提供「登出並移除」及「僅從本機移除」。後者使用獨立的本機憑證清除介面，不呼叫 refresh、me、logout 或其他 API，且明確告知無法確認遠端已登出。清除憑證失敗時不得繼續刪除設定或假裝成功。
+- 移除目前選用的伺服器前須停止收音並經過待送資料確認，完成後清空目前選用及登入畫面，不再向該端點恢復登入。移除非目前伺服器不得停止目前討論或重新查詢目前帳號。兩種移除都保留本機逐字稿、討論室入口及 outbox，不改送其他目的地；已移除的 server UUID 不會因新增相同網址而自動恢復，因此須提示待送文字不會自動補送。
 
 ### 6.2 登入與 token
 
@@ -181,6 +186,7 @@ interface TranscriptSubmissionRepository
 選擇或新增伺服器
 -> 登入
 -> 輸入六碼討論室代碼
+-> 查詢正式名稱並保存本機入口
 -> 顯示會前確認
 -> 進入討論室並建立 Socket 連線
 -> 使用者主動開始收音
@@ -188,6 +194,9 @@ interface TranscriptSubmissionRepository
 
 - 遠端討論室由老師／管理員在後端建立；Android App 不建立遠端討論室。
 - 使用者以 `POST /rooms/join` 及六碼代碼加入。代碼輸入需自動去空白及轉大寫，但仍以後端驗證結果為準。
+- 新增入口先呼叫 `GET /rooms/by-code/{code}`，以 `{ id, name, code, status: OPEN }` 預覽正式名稱，查詢成功且代碼未變才允許保存。保存 `roomId`、名稱與代碼，不更新最近加入或建立成員關係；之後仍須明確確認加入。修改代碼、取消或切換 server UUID／user ID／API URL 時，須取消查詢並攔截遲到結果。
+- 查詢使用獨立狀態，不得走會停止收音／取消訂閱的加入與退出流程。代碼格式、找不到、關閉、限流及連線錯誤顯示於新增彈窗；既有入口加入失敗時提示移除建議，但不自動刪除。認證不可恢復錯誤仍依既有 session 清理規則處理。
+- 認證以最新程式為準：過期是 HTTP 401 `TOKEN_EXPIRED`，未帶 Bearer token 是 HTTP 401 `UNAUTHORIZED`。沿用現有 refresh 流程，不把所有 401 視為可重試過期。
 - 會議室名稱使用後端 `room.name`，使用者名稱使用登入回應的 `user.displayName`，不得要求使用者為每個房間重複輸入。
 - App 啟動並恢復登入後呼叫 `GET /me/room`，恢復使用者目前所在的討論室。
 - 進入討論室前仍須有確認步驟；開始收音是進入後的另一個明確操作。
@@ -449,7 +458,7 @@ domain／data 行為測試至少逐步涵蓋：
 
 ## 17. QR 掃描與 App 更新（v0.1.2 已核准範圍）
 
-- 新增討論室彈窗可透過 Google Code Scanner 16.1.0 掃描 `omnichat://join?code=...`；驗證六碼字元集 `23456789ABCDEFGHJKMNPQRSTUVWXYZ`，忽略未知 query 參數，填入欄位後由使用者儲存及確認加入。目前伺服器／帳號保持不變，不自動加入或開麥。掃描器位於 platform 層，UI 不直接呼叫 SDK；不支援時保留手動輸入。
+- 新增討論室彈窗可透過 Google Code Scanner 16.1.0 掃描 `omnichat://join?code=...`；驗證六碼字元集 `23456789ABCDEFGHJKMNPQRSTUVWXYZ`，忽略未知 query 參數，填入欄位後由使用者查詢名稱、儲存及確認加入。目前伺服器／帳號保持不變，不自動加入或開麥。掃描器位於 platform 層，UI 不直接呼叫 SDK；不支援時保留手動輸入。
 - GitHub 更新來源固定為 Public 倉庫 ThorSheep/OmniChat-Android；查詢已發布 Release，包含 Pre-release，排除草稿、不完整附件及舊版本，不內建 GitHub token。
 - App 在適當前景時機每天最多自動檢查一次，「我的」提供手動檢查；討論或收音中不顯示自動更新提示。下載需使用者操作，顯示進度與失敗狀態。
 - 安裝前驗證 SHA-256、套件 ID、較高 versionCode 與相同簽章，再使用 FileProvider 開啟 Android 安裝確認；不靜默安裝。先停止收音並保存段落，有待送文字時要求使用者明確確認保留後繼續，不丟棄或改送資料。

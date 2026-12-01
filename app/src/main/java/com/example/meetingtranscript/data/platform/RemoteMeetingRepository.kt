@@ -18,6 +18,23 @@ class RemoteMeetingRepository(
     private val http: OmniChatHttpClient,
     private val auth: RemoteAuthRepository,
 ) : MeetingRepository {
+    override suspend fun lookup(serverId: String, code: String): RemoteRoomPreview {
+        val normalized = normalizeRoomCode(code)
+        return auth.authorized(serverId) { token ->
+            val response = http.request(serverId, "/rooms/by-code/$normalized", "GET", token = token)
+            val preview = RemoteRoomPreview(
+                id = response.getString("id"), name = response.getString("name"),
+                code = normalizeRoomCode(response.getString("code")),
+                status = RemoteRoomStatus.valueOf(response.getString("status")),
+            )
+            if (preview.status != RemoteRoomStatus.OPEN) throw AuthApiException("ROOM_CLOSED")
+            require(preview.id.isNotBlank() && preview.name.isNotBlank() && preview.code == normalized) {
+                "Invalid room lookup response"
+            }
+            preview
+        }
+    }
+
     override suspend fun join(serverId: String, code: String): RemoteMeetingRoom {
         val payload = JSONObject().put("code", normalizeRoomCode(code))
         val response = auth.authorized(serverId) { token -> http.request(serverId, "/rooms/join", "POST", payload, token) }

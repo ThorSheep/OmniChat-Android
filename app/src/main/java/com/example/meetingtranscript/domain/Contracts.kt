@@ -36,10 +36,13 @@ interface AuthRepository {
     suspend fun login(serverId: String, email: String, password: String): AuthState
     suspend fun refresh(serverId: String): AuthState
     suspend fun logout(serverId: String)
+    /** Clears only local credentials; does not contact or revoke a remote session. */
+    suspend fun forgetLocal(serverId: String)
     suspend fun current(serverId: String): AuthState
 }
 
 interface MeetingRepository {
+    suspend fun lookup(serverId: String, code: String): RemoteRoomPreview
     suspend fun join(serverId: String, code: String): RemoteMeetingRoom
     suspend fun current(serverId: String): RemoteMeetingRoom?
     suspend fun leave(serverId: String, roomId: String)

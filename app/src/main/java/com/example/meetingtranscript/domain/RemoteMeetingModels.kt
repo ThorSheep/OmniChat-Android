@@ -16,6 +16,9 @@ sealed interface AuthState {
 }
 
 enum class RemoteRoomStatus { OPEN, CLOSED, ARCHIVED }
+
+/** Read-only code lookup; this does not describe membership or include room settings. */
+data class RemoteRoomPreview(val id: String, val name: String, val code: String, val status: RemoteRoomStatus)
 data class AiProactiveSettings(val enabled: Boolean, val quietSeconds: Int, val minMessages: Int, val cooldownSeconds: Int)
 data class AiSettings(val enabled: Boolean, val name: String, val wakeWords: List<String>, val respondOnMention: Boolean, val persona: String, val proactive: AiProactiveSettings)
 data class VoiceSettings(val provider: String, val voice: String)

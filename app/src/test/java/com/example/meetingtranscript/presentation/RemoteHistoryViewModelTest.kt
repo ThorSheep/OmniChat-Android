@@ -25,8 +25,10 @@ class RemoteHistoryViewModelTest {
         override suspend fun login(serverId: String, email: String, password: String) = current(serverId)
         override suspend fun refresh(serverId: String) = current(serverId)
         override suspend fun logout(serverId: String) = Unit
+        override suspend fun forgetLocal(serverId: String) = error("History must not clear credentials")
     }
     private open inner class FakeMeetings : MeetingRepository {
+        override suspend fun lookup(serverId: String, code: String): RemoteRoomPreview = error("History must not look up room codes")
         override suspend fun join(serverId: String, code: String): RemoteMeetingRoom = error("History must not join")
         override suspend fun current(serverId: String): RemoteMeetingRoom? = error("History must not restore membership")
         override suspend fun leave(serverId: String, roomId: String) = error("History must not leave")

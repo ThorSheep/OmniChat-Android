@@ -125,6 +125,14 @@ class RemoteAuthRepository(private val api: AuthApi, private val store: RefreshT
         Unit
     }
 
+    override suspend fun forgetLocal(serverId: String) {
+        mutex.withLock {
+            // Do not discard the profile if durable credential deletion fails.
+            store.clear(serverId)
+            sessions.remove(serverId)
+        }
+    }
+
     private fun accept(serverId: String, tokens: LoginTokens): AuthState.SignedIn {
         val state = AuthState.SignedIn(serverId, tokens.user, Instant.now().plusSeconds(tokens.expiresIn))
         try {

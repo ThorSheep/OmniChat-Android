@@ -14,13 +14,16 @@ import org.junit.Test
 class RemoteAuthRepositoryTest {
     private class MemoryTokens : RefreshTokenStore {
         val values = mutableMapOf<String, String>()
+        var clearError: Exception? = null
         override fun read(serverId: String) = values[serverId]
         override fun write(serverId: String, token: String) { values[serverId] = token }
-        override fun clear(serverId: String) { values.remove(serverId) }
+        override fun clear(serverId: String) { clearError?.let { throw it }; values.remove(serverId) }
     }
 
     private class FakeApi : AuthApi {
         var refreshCalls = 0
+        var meCalls = 0
+        var logoutCalls = 0
         var expiresIn = 900L
         var meError: String? = null
         var refreshError: String? = null
@@ -46,10 +49,12 @@ class RemoteAuthRepositoryTest {
             return response(serverId)
         }
         override suspend fun me(serverId: String, accessToken: String): AuthenticatedUser {
+            meCalls++
             meError?.let { meError = null; throw AuthApiException(it) }
             return user
         }
         override suspend fun logout(serverId: String, accessToken: String) {
+            logoutCalls++
             if (offlineLogout) throw IOException("offline")
         }
         private fun response(serverId: String) = LoginTokens("access-$serverId-$refreshCalls", "refresh-$serverId-$refreshCalls", expiresIn, user)
@@ -129,6 +134,56 @@ class RemoteAuthRepositoryTest {
         api.offlineLogout = false
         auth.logout("a")
         assertNull(store.values["a"])
+    }
+
+    @Test fun forgettingCredentialsMakesNoNetworkCallsAndKeepsOtherServersSignedIn() = runBlocking {
+        val store = MemoryTokens()
+        val api = FakeApi()
+        val auth = RemoteAuthRepository(api, store)
+        auth.login("a", "test@example.invalid", "fixture")
+        auth.login("b", "test@example.invalid", "fixture")
+        api.offlineLogout = true
+        auth.forgetLocal("a")
+        assertNull(store.values["a"])
+        assertNotNull(store.values["b"])
+        assertEquals(AuthState.SignedOut, auth.current("a"))
+        assertEquals(0, api.refreshCalls)
+        assertEquals(0, api.logoutCalls)
+        assertEquals(0, api.meCalls)
+        assertTrue(auth.current("b") is AuthState.SignedIn)
+    }
+
+    @Test fun forgettingStoredSessionDoesNotRefreshAnExpiredOrUnavailableServer() = runBlocking {
+        val store = MemoryTokens().apply { values["a"] = "expired-fixture"; values["b"] = "other-fixture" }
+        val api = FakeApi().apply { refreshError = "TOKEN_INVALID"; offlineLogout = true }
+        val auth = RemoteAuthRepository(api, store)
+        auth.forgetLocal("a")
+        assertEquals(AuthState.SignedOut, auth.current("a"))
+        assertNull(store.values["a"])
+        assertEquals("other-fixture", store.values["b"])
+        assertEquals(0, api.refreshCalls)
+        assertEquals(0, api.logoutCalls)
+        assertEquals(0, api.meCalls)
+    }
+
+    @Test fun durableClearFailureKeepsSessionAvailableForExplicitRetry() = runBlocking {
+        val store = MemoryTokens()
+        val api = FakeApi()
+        val auth = RemoteAuthRepository(api, store)
+        auth.login("a", "test@example.invalid", "fixture")
+        store.clearError = IOException("storage unavailable")
+        try { auth.forgetLocal("a"); fail("Expected storage failure") } catch (_: IOException) { }
+        assertNotNull(store.values["a"])
+        var authorized = false
+        auth.authorized("a") { authorized = true }
+        assertTrue(authorized)
+        store.clearError = null
+        auth.forgetLocal("a")
+        assertEquals(AuthState.SignedOut, auth.current("a"))
+        assertNull(store.values["a"])
+        assertEquals(0, api.refreshCalls)
+        assertEquals(0, api.logoutCalls)
+        assertEquals(0, api.meCalls)
     }
 
     @Test fun invalidRefreshClearsOnlyItsServer() = runBlocking {

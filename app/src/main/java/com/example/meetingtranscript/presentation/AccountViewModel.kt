@@ -58,11 +58,24 @@ class AccountViewModel(
         withContext(Dispatchers.Main) { onSaved() }
     }
 
-    fun remove(profile: ServerProfile) = change {
-        auth.logout(profile.id)
-        profiles.delete(profile.id)
-        reload()
-        restore()
+    fun remove(profile: ServerProfile, localOnly: Boolean = false) {
+        val action: suspend () -> Unit = {
+            if (localOnly) auth.forgetLocal(profile.id) else auth.logout(profile.id)
+            if (mutableState.value.selectedId == profile.id) {
+                // Credentials are already gone even if removing the profile later fails.
+                mutableState.value = mutableState.value.copy(auth = AuthState.SignedOut)
+            }
+            profiles.delete(profile.id)
+            if (mutableState.value.selectedId == profile.id) {
+                mutableState.value = mutableState.value.copy(selectedId = null, auth = AuthState.SignedOut)
+            }
+            reload()
+            // Neither a removed endpoint nor the unaffected current account needs a restore request.
+            mutableState.value = mutableState.value.copy(message = if (localOnly)
+                "已從本機移除伺服器與登入憑證；無法確認遠端已登出。本機逐字稿與待送文字仍保留。"
+                else "已完成登出並移除本機伺服器設定；本機逐字稿與待送文字仍保留。")
+        }
+        if (mutableState.value.selectedId == profile.id) change(action) else runAction(action)
     }
 
     fun login(email: String, password: String, onFinished: () -> Unit) = runAction {
