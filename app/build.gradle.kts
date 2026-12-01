@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.meetingtranscript"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
     }
 
     compileOptions {
@@ -46,6 +46,8 @@ android {
 }
 
 dependencies {
+    // Play services brings Fragment 1.0.0; Activity Result requires at least 1.3.0.
+    implementation(libs.androidx.fragment)
     implementation(libs.google.code.scanner)
     implementation(libs.socket.io) { exclude(group = "org.json", module = "json") }
     testImplementation(libs.junit)
