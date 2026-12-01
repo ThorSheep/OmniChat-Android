@@ -346,6 +346,8 @@ class MainActivity : ComponentActivity() {
                             onStart = {
                                 if (state.isTranscribing && discussionState.capture != RemoteCaptureState.RECORDING) {
                                     services.discussion.reportMessage("請先停止舊測試討論室的收音。")
+                                } else if (discussionState.target == null) {
+                                    services.discussion.reportMessage("尚未準備好討論室連線，請重新確認目前討論室後再開始收音。")
                                 } else {
                                     remoteStartTarget = discussionState.target
                                     remoteRoomName = meetingState.room?.name
@@ -425,14 +427,28 @@ class MainActivity : ComponentActivity() {
         val target = remoteStartTarget
         if (target != null) {
             val services = AccountServices.get(applicationContext)
-            if (services.discussion.state.value.target != target || services.discussion.state.value.blocked) return
+            val discussion = services.discussion.state.value
+            if (discussion.target != target || discussion.blocked) {
+                services.discussion.reportMessage("討論室狀態已改變，請確認登入與目前討論室後再開始收音。")
+                return
+            }
+            if (discussion.connection !is com.example.meetingtranscript.domain.SocketState.Joined || discussion.syncing) {
+                services.discussion.reportMessage("討論室尚未完成連線或同步，請等候完成後再開始收音。")
+                return
+            }
             val intent = Intent(this, TranscriptionForegroundService::class.java)
                 .setAction(TranscriptionForegroundService.ACTION_START)
                 .putExtra("remote_server_id", target.serverId).putExtra("remote_user_id", target.userId)
                 .putExtra("meeting_room_id", target.roomId)
                 .putExtra("room_display_name", remoteRoomName).putExtra("user_display_name", remoteUserName)
                 .putExtra(TranscriptionForegroundService.EXTRA_SERVER_URL, target.baseUrl)
-            ContextCompat.startForegroundService(this, intent)
+            try {
+                ContextCompat.startForegroundService(this, intent)
+            } catch (_: SecurityException) {
+                services.discussion.reportMessage("無法啟動收音服務，請確認麥克風權限及系統的麥克風存取設定。")
+            } catch (_: IllegalStateException) {
+                services.discussion.reportMessage("系統暫時不允許啟動收音服務，請回到 App 討論畫面後重試。")
+            }
             return
         }
         // Legacy capture cannot overlap an active remote microphone session.

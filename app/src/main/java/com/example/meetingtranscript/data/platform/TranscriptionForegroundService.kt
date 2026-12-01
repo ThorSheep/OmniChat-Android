@@ -37,6 +37,13 @@ class TranscriptionForegroundService : Service() {
     private lateinit var audioInput: SystemAudioCaptureService
     private var sessionId: String? = null
     private var listening = false
+    private var waitingForReady = false
+    private val readyTimeout = Runnable {
+        if (listening && waitingForReady) {
+            publish(EVENT_ERROR, message = "語音辨識服務啟動逾時，未收到就緒回應。請確認系統辨識服務與網路後重試。")
+            stopTranscription()
+        }
+    }
     private var speechStartedAt: Instant? = null
     private var serverUrl: String? = null
     private var meetingRoomId: String? = null
@@ -79,7 +86,17 @@ class TranscriptionForegroundService : Service() {
 
     private fun startTranscription() {
         if (listening) return
-        startVisibleService()
+        try {
+            startVisibleService()
+        } catch (_: SecurityException) {
+            publish(EVENT_ERROR, message = "系統拒絕啟動麥克風服務，請確認麥克風權限與系統麥克風存取設定。")
+            stopTranscription()
+            return
+        } catch (_: IllegalStateException) {
+            publish(EVENT_ERROR, message = "系統不允許啟動收音服務，請回到討論畫面後重試。")
+            stopTranscription()
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             publish(EVENT_ERROR, message = "找不到可用的系統語音辨識服務。請至手機設定確認語音辨識服務已安裝並啟用，再重新嘗試。")
             stopTranscription()
@@ -87,7 +104,15 @@ class TranscriptionForegroundService : Service() {
         }
         sessionId = UUID.randomUUID().toString()
         repository.create(TranscriptSession(id = sessionId!!, deviceId = installationId(), startedAt = Instant.now(), meetingRoomId = meetingRoomId, roomDisplayName = roomDisplayName, userDisplayName = userDisplayName, serverUrl = serverUrl))
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { it.setRecognitionListener(listener) }
+        try {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { it.setRecognitionListener(listener) }
+        } catch (_: Exception) {
+            publish(EVENT_ERROR, message = "無法建立系統語音辨識服務，請確認服務已啟用後重試。")
+            sessionId?.let { repository.finish(it, Instant.now()) }
+            sessionId = null
+            stopTranscription()
+            return
+        }
         listening = true
         remoteTarget?.let {
             if (runCatching { remote.recordingStarted(it, audioInput.currentInputName(), ::stopTranscription) }.isFailure) {
@@ -103,8 +128,19 @@ class TranscriptionForegroundService : Service() {
     private fun beginRecognition() {
         if (!listening) return
         speechStartedAt = Instant.now()
-        runCatching { recognizer.startListening(recognizerIntent()) }
-            .onFailure { publish(EVENT_ERROR, message = "無法啟動語音辨識。") ; restartRecognition() }
+        waitingForReady = true
+        mainHandler.removeCallbacks(readyTimeout)
+        mainHandler.postDelayed(readyTimeout, READY_TIMEOUT_MS)
+        publish(EVENT_STATUS, message = "正在啟動語音辨識，尚未收到服務就緒回應…")
+        try {
+            recognizer.startListening(recognizerIntent())
+        } catch (_: SecurityException) {
+            publish(EVENT_ERROR, message = "語音辨識缺少權限，請確認 App 與系統辨識服務的麥克風權限。")
+            stopTranscription()
+        } catch (_: Exception) {
+            publish(EVENT_ERROR, message = "系統語音辨識啟動失敗，請檢查辨識服務後重新開始收音。")
+            stopTranscription()
+        }
     }
 
     private fun recognizerIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -131,14 +167,25 @@ class TranscriptionForegroundService : Service() {
     }
 
     private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: android.os.Bundle?) = Unit
-        override fun onBeginningOfSpeech() = Unit
+        override fun onReadyForSpeech(params: android.os.Bundle?) {
+            if (!listening) return
+            waitingForReady = false
+            mainHandler.removeCallbacks(readyTimeout)
+            publish(EVENT_STATUS, message = "語音辨識已就緒，請開始說話。")
+        }
+        override fun onBeginningOfSpeech() {
+            if (listening) publish(EVENT_STATUS, message = "辨識服務已偵測到語音，正在辨識…")
+        }
         override fun onRmsChanged(rmsdB: Float) = Unit
         override fun onBufferReceived(buffer: ByteArray?) = Unit
-        override fun onEndOfSpeech() = Unit
+        override fun onEndOfSpeech() {
+            if (listening) publish(EVENT_STATUS, message = "本段語音結束，正在等候辨識結果…")
+        }
 
         override fun onPartialResults(partialResults: android.os.Bundle?) {
             if (!listening) return
+            waitingForReady = false
+            mainHandler.removeCallbacks(readyTimeout)
             partialResults?.bestText()?.let {
                 if (remoteTarget != null) remote.partial(it)
                 publish(EVENT_PARTIAL, text = it)
@@ -163,17 +210,42 @@ class TranscriptionForegroundService : Service() {
 
         override fun onError(error: Int) {
             if (!listening) return
-            // Silence/no-match is an expected segment boundary. Other errors are surfaced without transcript content.
-            if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                publish(EVENT_ERROR, message = "語音辨識暫時中斷，正在重新連線。")
+            waitingForReady = false
+            mainHandler.removeCallbacks(readyTimeout)
+            // Numeric codes only: never log audio, recognized text or account data.
+            android.util.Log.w("OmniChatSpeech", "recognizer_error=$error")
+            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                restartRecognition()
+                return
             }
-            restartRecognition()
+            val reason = when (error) {
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "辨識服務缺少麥克風權限，請檢查 App 與辨識服務的權限。"
+                SpeechRecognizer.ERROR_AUDIO -> "辨識服務無法取得音訊，請檢查麥克風存取設定及是否被其他 App 使用。"
+                SpeechRecognizer.ERROR_CLIENT -> "辨識服務啟動或呼叫失敗，請檢查系統預設語音辨識服務。"
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "語音辨識服務忙碌，請停止其他語音功能後重試。"
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "目前辨識服務不支援繁體中文，請檢查服務與語言設定。"
+                SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "繁體中文辨識目前不可用，請確認辨識服務的語言資源與網路。"
+                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "辨識服務連線失敗，請檢查網路；稍後自動重試。"
+                SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "辨識服務發生錯誤或連線中斷，稍後自動重試。"
+                SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "辨識服務請求過於頻繁，稍後自動重試。"
+                else -> "語音辨識發生錯誤，請檢查系統辨識服務後重試。"
+            }
+            publish(EVENT_ERROR, message = "$reason（辨識錯誤碼：$error）")
+            when (error) {
+                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> restartRecognition(5_000L)
+                SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> restartRecognition(30_000L)
+                else -> stopTranscription()
+            }
         }
 
         override fun onEvent(eventType: Int, params: android.os.Bundle?) = Unit
     }
 
     private fun persistFinalResult(results: android.os.Bundle?) {
+        if (!listening) return
+        waitingForReady = false
+        mainHandler.removeCallbacks(readyTimeout)
         val text = results?.bestText()?.trim().orEmpty()
         if (!listening || text.isEmpty() || sessionId == null) return
         val alternatives = results?.stringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
@@ -199,8 +271,10 @@ class TranscriptionForegroundService : Service() {
         speechStartedAt = endedAt
     }
 
-    private fun restartRecognition() {
-        if (listening) mainHandler.postDelayed(::beginRecognition, RESTART_DELAY_MS)
+    private fun restartRecognition(delayMs: Long = RESTART_DELAY_MS) {
+        waitingForReady = false
+        mainHandler.removeCallbacks(readyTimeout)
+        if (listening) mainHandler.postDelayed(::beginRecognition, delayMs)
     }
 
     private fun uploadFinalSegment(transcriptId: String, segment: TranscriptSegment) {
@@ -223,9 +297,10 @@ class TranscriptionForegroundService : Service() {
     }
 
     private fun stopTranscription() {
-        if (!listening) { stopSelf(); return }
-        listening = false
+        waitingForReady = false
         mainHandler.removeCallbacksAndMessages(null)
+        if (!listening) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return }
+        listening = false
         runCatching { recognizer.cancel(); recognizer.destroy() }
         sessionId?.let { repository.finish(it, Instant.now()) }
         if (remoteTarget != null) remote.recordingStopped()
@@ -261,6 +336,13 @@ class TranscriptionForegroundService : Service() {
     }
 
     private fun publish(type: String, text: String? = null, device: String? = null, message: String? = null) {
+        // Update the application-scoped discussion state even while the Activity is stopped.
+        // Keep the recording lifecycle active during startup so stop/switch protection still works.
+        if ((type == EVENT_ERROR || type == EVENT_STATUS) && message != null) {
+            remoteTarget?.let { target ->
+                if (remote.state.value.target == target) remote.reportMessage(message)
+            }
+        }
         sendBroadcast(Intent(ACTION_EVENT).setPackage(packageName).apply {
             putExtra(EXTRA_TYPE, type); putExtra(EXTRA_TEXT, text); putExtra(EXTRA_DEVICE, device); putExtra(EXTRA_MESSAGE, message)
         })
@@ -286,7 +368,9 @@ class TranscriptionForegroundService : Service() {
         const val EXTRA_TYPE = "type"; const val EXTRA_TEXT = "text"; const val EXTRA_DEVICE = "device"; const val EXTRA_MESSAGE = "message"
         const val EXTRA_SERVER_URL = "server_url"
         const val EVENT_STARTED = "started"; const val EVENT_PARTIAL = "partial"; const val EVENT_FINAL = "final"; const val EVENT_STOPPED = "stopped"; const val EVENT_ERROR = "error"
+        private const val EVENT_STATUS = "recognition_status"
         private const val CHANNEL_ID = "active_transcription"; private const val NOTIFICATION_ID = 1001
         private const val RESTART_DELAY_MS = 700L; private const val SEGMENT_SILENCE_MS = 1_500L
+        private const val READY_TIMEOUT_MS = 15_000L
     }
 }

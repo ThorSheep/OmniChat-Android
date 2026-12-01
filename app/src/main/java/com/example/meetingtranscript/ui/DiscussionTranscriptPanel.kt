@@ -10,6 +10,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
@@ -188,9 +190,25 @@ internal fun discussionElapsed(state: RemoteDiscussionState): String {
 @Composable
 fun DiscussionCaptureControls(state: RemoteDiscussionState, canStart: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
     val recording = state.capture == RemoteCaptureState.RECORDING
+    val unavailableReason = when {
+        recording -> null
+        state.blocked -> "目前討論狀態不允許收音，請確認登入與討論室狀態。"
+        state.target == null -> "尚未連接討論室，請先加入討論室。"
+        state.connection !is SocketState.Joined -> "討論室尚未連線完成，請等候連線或重試。"
+        state.syncing -> "正在同步討論訊息，完成後才能開始收音。"
+        !canStart -> "目前討論室尚未準備完成，請確認登入與房間狀態。"
+        else -> null
+    }
     Surface(tonalElevation = 3.dp) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (recording) "${state.input} · ${discussionElapsed(state)}" else "收音已停止", style = MaterialTheme.typography.bodyMedium)
+            Text(if (recording) "收音服務執行中 · ${state.input} · ${discussionElapsed(state)}" else "收音已停止", style = MaterialTheme.typography.bodyMedium)
+            if (unavailableReason != null || state.message != null) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 96.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    unavailableReason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
             if (state.pendingCount > 0) Text("待處理 ${state.pendingCount} 段 · 原文保留於本機", style = MaterialTheme.typography.bodySmall)
             Button(onClick = if (recording) onStop else onStart, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 enabled = recording || (canStart && state.connection is SocketState.Joined && !state.syncing && !state.blocked),
