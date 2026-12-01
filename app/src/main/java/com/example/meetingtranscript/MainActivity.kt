@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,6 +66,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.example.meetingtranscript.data.platform.TranscriptionForegroundService
 import com.example.meetingtranscript.data.platform.SharedPreferencesTranscriptRepository
 import com.example.meetingtranscript.data.platform.SharedPreferencesMeetingRoomRepository
@@ -90,6 +93,7 @@ import com.example.meetingtranscript.ui.CompactDiscussionBar
 import com.example.meetingtranscript.ui.rememberDiscussionTranscriptState
 import com.example.meetingtranscript.domain.RemoteCaptureState
 import com.example.meetingtranscript.domain.TranscriptDestination
+import com.example.meetingtranscript.domain.UpdateInstallLaunch
 import com.example.meetingtranscript.data.platform.AppUpdateInstaller
 import com.example.meetingtranscript.data.platform.GitHubAppUpdateRepository
 import com.example.meetingtranscript.data.platform.RoomQrScanner
@@ -152,23 +156,35 @@ class MainActivity : ComponentActivity() {
                     installer.verify(path)
                     if (!installer.canInstall()) {
                         installer.requestPermission()
-                        "允許安裝後，請返回此頁再按一次「安裝更新」。"
+                        UpdateInstallLaunch.PERMISSION_REQUESTED
                     } else {
                         installer.install(path)
-                        "已開啟系統安裝畫面；若取消，可再次安裝。"
+                        UpdateInstallLaunch.INSTALLER_OPENED
                     }
                 },
+                canInstall = { AppUpdateInstaller(appContext).canInstall() },
             ))
             val updateState by updateModel.state.collectAsState()
+            val ownerLifecycle = this@MainActivity.lifecycle
+            DisposableEffect(ownerLifecycle, updateModel) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> updateModel.onForeground()
+                        Lifecycle.Event.ON_PAUSE -> updateModel.onPause()
+                        Lifecycle.Event.ON_STOP -> updateModel.onBackground(this@MainActivity.isChangingConfigurations)
+                        else -> Unit
+                    }
+                }
+                ownerLifecycle.addObserver(observer)
+                if (ownerLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) updateModel.onForeground()
+                onDispose { ownerLifecycle.removeObserver(observer) }
+            }
             val accountModel: AccountViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = AccountViewModelFactory(
                 services.profiles, services.auth, services.discussion::pause, services.discussion::retryCurrent))
             val accountState by accountModel.state.collectAsState()
             val meetingModel: MeetingViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = MeetingViewModelFactory(services.meetings, services.savedRooms, services.discussion))
             val meetingState by meetingModel.state.collectAsState()
             val discussionState by meetingModel.discussionState.collectAsState()
-            val allowUpdatePrompt = !accountState.busy && !meetingState.busy && meetingState.room == null && state.activeRoomId == null &&
-                !state.isTranscribing && discussionState.capture != RemoteCaptureState.RECORDING
-            LaunchedEffect(allowUpdatePrompt) { if (allowUpdatePrompt) updateModel.check(automatic = true) }
             val signedIn = accountState.auth as? AuthState.SignedIn
             val historyModel: com.example.meetingtranscript.presentation.RemoteHistoryViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                 factory = com.example.meetingtranscript.presentation.RemoteHistoryViewModelFactory(services.meetings, services.auth, services.profiles))
@@ -234,7 +250,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             MeetingAppTheme(state.themeMode) {
-                AppUpdatePrompt(updateState, updateModel, allowUpdatePrompt)
+                AppUpdatePrompt(updateState, updateModel, updateState.foreground)
                 // Keep each Scaffold at its own final size during the vertical discussion transition.
                 // Inside the main Scaffold only the page content slides; the bottom navigation stays fixed.
                 val discussionTransition = updateTransition(destination == "discussion", label = "Discussion navigation")

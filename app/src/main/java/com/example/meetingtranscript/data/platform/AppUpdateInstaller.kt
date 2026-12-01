@@ -44,7 +44,7 @@ class AppUpdateInstaller(private val context: Context) {
 
     fun install(path: String) {
         verify(path)
-        check(canInstall()) { "請先允許此 App 安裝更新，再按一次安裝。" }
+        check(canInstall()) { "尚未允許此 App 安裝更新，請完成安裝來源授權。" }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", checkedFile(path))
         context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))

@@ -186,7 +186,7 @@ interface TranscriptSubmissionRepository
 選擇或新增伺服器
 -> 登入
 -> 輸入六碼討論室代碼
--> 查詢正式名稱並保存本機入口
+-> 按儲存，自動查詢正式名稱並保存本機入口
 -> 顯示會前確認
 -> 進入討論室並建立 Socket 連線
 -> 使用者主動開始收音
@@ -194,7 +194,7 @@ interface TranscriptSubmissionRepository
 
 - 遠端討論室由老師／管理員在後端建立；Android App 不建立遠端討論室。
 - 使用者以 `POST /rooms/join` 及六碼代碼加入。代碼輸入需自動去空白及轉大寫，但仍以後端驗證結果為準。
-- 新增入口先呼叫 `GET /rooms/by-code/{code}`，以 `{ id, name, code, status: OPEN }` 預覽正式名稱，查詢成功且代碼未變才允許保存。保存 `roomId`、名稱與代碼，不更新最近加入或建立成員關係；之後仍須明確確認加入。修改代碼、取消或切換 server UUID／user ID／API URL 時，須取消查詢並攔截遲到結果。
+- 新增入口在輸入或掃描代碼後直接按「儲存」，由 App 呼叫 `GET /rooms/by-code/{code}`，成功取得 `{ id, name, code, status: OPEN }` 且代碼未變才保存並關閉彈窗，不再提供獨立查詢按鈕。失敗時留在彈窗提示且不新增。保存 `roomId`、名稱與代碼，不更新最近加入或建立成員關係；之後仍須明確確認加入。修改代碼、取消或切換 server UUID／user ID／API URL 時，須取消查詢並攔截遲到結果。
 - 查詢使用獨立狀態，不得走會停止收音／取消訂閱的加入與退出流程。代碼格式、找不到、關閉、限流及連線錯誤顯示於新增彈窗；既有入口加入失敗時提示移除建議，但不自動刪除。認證不可恢復錯誤仍依既有 session 清理規則處理。
 - 認證以最新程式為準：過期是 HTTP 401 `TOKEN_EXPIRED`，未帶 Bearer token 是 HTTP 401 `UNAUTHORIZED`。沿用現有 refresh 流程，不把所有 401 視為可重試過期。
 - 會議室名稱使用後端 `room.name`，使用者名稱使用登入回應的 `user.displayName`，不得要求使用者為每個房間重複輸入。
@@ -458,8 +458,9 @@ domain／data 行為測試至少逐步涵蓋：
 
 ## 17. QR 掃描與 App 更新（v0.1.2 已核准範圍）
 
-- 新增討論室彈窗可透過 Google Code Scanner 16.1.0 掃描 `omnichat://join?code=...`；驗證六碼字元集 `23456789ABCDEFGHJKMNPQRSTUVWXYZ`，忽略未知 query 參數，填入欄位後由使用者查詢名稱、儲存及確認加入。目前伺服器／帳號保持不變，不自動加入或開麥。掃描器位於 platform 層，UI 不直接呼叫 SDK；不支援時保留手動輸入。
+- 新增討論室彈窗可透過 Google Code Scanner 16.1.0 掃描 `omnichat://join?code=...`；驗證六碼字元集 `23456789ABCDEFGHJKMNPQRSTUVWXYZ`，忽略未知 query 參數，填入欄位後由使用者按儲存，App 自動查詢並保存，之後仍須確認加入。目前伺服器／帳號保持不變，不自動加入或開麥。掃描器位於 platform 層，UI 不直接呼叫 SDK；不支援時保留手動輸入。
 - GitHub 更新來源固定為 Public 倉庫 ThorSheep/OmniChat-Android；查詢已發布 Release，包含 Pre-release，排除草稿、不完整附件及舊版本，不內建 GitHub token。
-- App 在適當前景時機每天最多自動檢查一次，「我的」提供手動檢查；討論或收音中不顯示自動更新提示。下載需使用者操作，顯示進度與失敗狀態。
+- App 每次開啟或從背景返回前景都檢查更新，取消每日限制；同一次前景期間不因換頁或轉屏重複查詢。恢復既有討論室不阻擋檢查或提示。進行中的檢查、下載或安裝不重複啟動，「我的」保留手動檢查。
+- 使用者按「下載並安裝」後下載及驗證，完成後自動停止收音、檢查待送資料並開啟系統安裝確認；App 在背景時延後到前景才進行。安裝來源授權完成後自動接續，拒絕授權或取消安裝不反覆開啟；必要的待送確認及 Android 安裝確認保留。不靜默安裝、不宣稱系統安裝成功。
 - 安裝前驗證 SHA-256、套件 ID、較高 versionCode 與相同簽章，再使用 FileProvider 開啟 Android 安裝確認；不靜默安裝。先停止收音並保存段落，有待送文字時要求使用者明確確認保留後繼續，不丟棄或改送資料。
 - 不修改後端、REST／Socket 契約、收音器或舊測試流程。本次測試、建置與安裝由使用者手動執行；未驗證的新功能不得繼承舊功能的驗證狀態。

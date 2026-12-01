@@ -20,14 +20,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.Locale
 
-/** Events for the existing add-entry callback, including its read-only preview step. */
+/** Saving an entry includes a read-only lookup; membership is a separate operation. */
 sealed interface RoomEntryAction {
     data class EditCode(val code: String) : RoomEntryAction
-    data object Lookup : RoomEntryAction
     data object Save : RoomEntryAction
     data object Reset : RoomEntryAction
 }
@@ -35,7 +35,6 @@ sealed interface RoomEntryAction {
 sealed interface RoomEntryStatus {
     data object Idle : RoomEntryStatus
     data object Checking : RoomEntryStatus
-    data class Ready(val room: RemoteRoomPreview) : RoomEntryStatus
     data class Failed(val message: String) : RoomEntryStatus
     data class Saved(val entryId: String) : RoomEntryStatus
 }
@@ -115,8 +114,7 @@ class MeetingViewModel(
                     mutableState.value = mutableState.value.copy(entry = RoomEntryUiState(code))
                 }
             }
-            RoomEntryAction.Lookup -> lookupEntry()
-            RoomEntryAction.Save -> saveEntry()
+            RoomEntryAction.Save -> if (mutableState.value.entry.status != RoomEntryStatus.Checking) lookupAndSaveEntry()
         }
     }
 
@@ -128,7 +126,7 @@ class MeetingViewModel(
     }
 
     /** This path never pauses the sender, microphone or current room subscription. */
-    private fun lookupEntry() {
+    private fun lookupAndSaveEntry() {
         val previous = mutableState.value
         val server = previous.serverId ?: return
         val user = previous.userId ?: return
@@ -153,7 +151,10 @@ class MeetingViewModel(
                 if (!isCurrent()) return@launch
                 if (room.status != RemoteRoomStatus.OPEN) throw AuthApiException("ROOM_CLOSED")
                 check(room.code == normalized && room.id.isNotBlank() && room.name.isNotBlank())
-                mutableState.value = mutableState.value.copy(entry = RoomEntryUiState(normalized, RoomEntryStatus.Ready(room)))
+                // A presence/room refresh may be finishing a local bookmark write.
+                if (mutableState.value.busy) state.first { !it.busy }
+                if (!isCurrent()) return@launch
+                saveEntry(room)
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
                 if (!isCurrent()) return@launch
@@ -189,15 +190,7 @@ class MeetingViewModel(
         }
     }
 
-    private fun saveEntry() {
-        val previous = mutableState.value
-        if (previous.requiresLogin) return
-        val preview = (previous.entry.status as? RoomEntryStatus.Ready)?.room
-        if (preview == null || preview.code != previous.entry.code) {
-            mutableState.value = previous.copy(entry = previous.entry.copy(
-                status = RoomEntryStatus.Failed("請先查詢並確認討論室名稱，再儲存。")))
-            return
-        }
+    private fun saveEntry(preview: RemoteRoomPreview) {
         val entry = SavedDiscussionRoom(code = preview.code, roomId = preview.id, name = preview.name)
         updateSaved(savedEntryId = entry.id) { rooms ->
             require(rooms.entries.none { it.code == entry.code || it.roomId == entry.roomId }) {

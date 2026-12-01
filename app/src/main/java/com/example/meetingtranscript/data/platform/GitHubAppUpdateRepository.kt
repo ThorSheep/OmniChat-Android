@@ -19,14 +19,9 @@ import java.security.MessageDigest
 /** Public GitHub requests never carry OmniChat credentials. */
 class GitHubAppUpdateRepository(context: Context) : AppUpdateRepository {
     private val app = context.applicationContext
-    private val preferences = app.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
     private val installer = AppUpdateInstaller(app)
 
     override suspend fun check(automatic: Boolean): AppUpdate? = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val elapsed = now - preferences.getLong("last_check", 0)
-        if (automatic && elapsed in 0L until 86_400_000L) return@withContext null
-        preferences.edit().putLong("last_check", now).apply()
         val candidates = mutableListOf<AppUpdate>()
         // Follow pages so an old release being edited cannot hide a newer version.
         for (page in 1..10) {

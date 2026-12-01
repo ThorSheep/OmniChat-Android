@@ -46,7 +46,6 @@ fun RemoteMeetingScreen(
     var inputVisible by remember(identity) { mutableStateOf(false) }
     val code = meeting.entry.code
     val entryStatus = meeting.entry.status
-    val preview = (entryStatus as? RoomEntryStatus.Ready)?.room
     val entryError = (entryStatus as? RoomEntryStatus.Failed)?.message
     var scanning by remember(identity) { mutableStateOf(false) }
     var scanMessage by remember(identity) { mutableStateOf<String?>(null) }
@@ -208,7 +207,7 @@ fun RemoteMeetingScreen(
                 OutlinedTextField(code, { onAdd(RoomEntryAction.EditCode(it)); scanMessage = null },
                     label = { Text("六碼代碼") }, singleLine = true, enabled = ready && !scanning,
                     isError = entryError != null,
-                    supportingText = { Text(entryError ?: "請輸入六碼英數代碼，再查詢討論室名稱。") })
+                    supportingText = { Text(entryError ?: "請輸入六碼英數代碼，按儲存後會自動確認討論室。") })
                 TextButton(enabled = ready && !scanning, onClick = {
                     scanning = true
                     scanMessage = null
@@ -222,26 +221,20 @@ fun RemoteMeetingScreen(
                                 if (parsed == null) scanMessage = "這不是有效的 OmniChat 討論室 QR Code。"
                                 else {
                                     onAdd(RoomEntryAction.EditCode(parsed))
-                                    scanMessage = "已填入代碼，請查詢並確認討論室名稱。"
+                                    scanMessage = "已填入代碼，按儲存即可新增討論室入口。"
                                 }
                             }
                         }
                     }
                 }) { Text(if (scanning) "正在掃描…" else "掃描 QR Code") }
                 scanMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                OutlinedButton(enabled = ready && !scanning && entryStatus != RoomEntryStatus.Checking,
-                    onClick = { scanMessage = null; onAdd(RoomEntryAction.Lookup) }) {
-                    Text(if (entryStatus == RoomEntryStatus.Checking) "查詢中…" else "查詢討論室")
-                }
                 if (entryStatus == RoomEntryStatus.Checking) LinearProgressIndicator(Modifier.fillMaxWidth())
-                preview?.let { roomPreview ->
-                    Text(roomPreview.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    Text("代碼 ${roomPreview.code} · 進行中", style = MaterialTheme.typography.bodySmall)
-                }
-                Text("查詢不會加入討論室；儲存後仍須點選入口確認加入。", style = MaterialTheme.typography.bodySmall)
+                Text("儲存時會向目前伺服器確認名稱；成功後才新增入口，不會自動加入。", style = MaterialTheme.typography.bodySmall)
             }
-        }, confirmButton = { TextButton(enabled = ready && !scanning && preview != null && preview.code == code,
-            onClick = { onAdd(RoomEntryAction.Save) }) { Text(if (meeting.status == MeetingStatus.Saving) "儲存中…" else "儲存") } },
+        }, confirmButton = { TextButton(enabled = ready && !scanning && entryStatus != RoomEntryStatus.Checking,
+            onClick = { scanMessage = null; onAdd(RoomEntryAction.Save) }) {
+                Text(if (meeting.status == MeetingStatus.Saving || entryStatus == RoomEntryStatus.Checking) "儲存中…" else "儲存")
+            } },
         dismissButton = { TextButton(enabled = !meeting.busy, onClick = {
             onAdd(RoomEntryAction.Reset); inputVisible = false
         }) { Text("取消") } })

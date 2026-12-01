@@ -4,6 +4,9 @@ import java.util.Locale
 
 data class AppUpdate(val tag: String, val notes: String, val apkUrl: String, val checksumUrl: String, val apkName: String)
 
+/** Launch result only; opening the system installer is not proof of installation. */
+enum class UpdateInstallLaunch { PERMISSION_REQUESTED, INSTALLER_OPENED }
+
 interface AppUpdateRepository {
     suspend fun check(automatic: Boolean): AppUpdate?
     suspend fun download(update: AppUpdate, progress: (Int) -> Unit): String

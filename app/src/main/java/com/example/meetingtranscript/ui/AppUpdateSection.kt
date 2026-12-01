@@ -17,7 +17,6 @@ import com.example.meetingtranscript.presentation.UpdatePhase
 
 @Composable
 fun AppUpdateSection(state: AppUpdateState, model: AppUpdateViewModel) {
-    var confirmInstall by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("App 更新", style = MaterialTheme.typography.titleLarge)
         Text("OmniChat ${BuildConfig.VERSION_NAME}" + if (BuildConfig.DEBUG) " · 開發版" else "")
@@ -36,35 +35,63 @@ fun AppUpdateSection(state: AppUpdateState, model: AppUpdateViewModel) {
             }
             UpdatePhase.PREPARING_INSTALL -> Text("正在停止收音並確認待送資料…")
             UpdatePhase.CONFIRM_PENDING -> Text("請確認保留待送資料後繼續。")
+            UpdatePhase.WAITING_FOREGROUND -> Text("更新已下載，返回 App 後會繼續安裝。")
+            UpdatePhase.WAITING_PERMISSION -> Text("請完成安裝來源授權，返回 App 後會自動繼續。")
+            UpdatePhase.INSTALLER_OPEN -> Text("請在 Android 安裝畫面確認；開啟畫面不代表安裝成功。")
             else -> {
-                if (state.apkPath != null) Button(onClick = { confirmInstall = true }) { Text("安裝更新") }
+                if (state.apkPath != null) Button(onClick = { model.install() }) { Text("重試安裝") }
                 else {
                     Button(onClick = { model.check() }) { Text("檢查更新") }
-                    if (state.update != null) OutlinedButton(onClick = model::download) { Text("下載更新") }
+                    if (state.update != null) OutlinedButton(onClick = model::download) { Text("下載並安裝") }
                 }
             }
         }
         state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
-    if (confirmInstall) AlertDialog(onDismissRequest = { confirmInstall = false },
-        title = { Text("安裝更新？") }, text = { Text("會先停止收音並確認已保存的待送資料，再開啟 Android 安裝畫面。安裝會中斷目前討論連線，完成後請重新開啟 App。") },
-        confirmButton = { TextButton(onClick = { confirmInstall = false; model.install() }) { Text("繼續") } },
-        dismissButton = { TextButton(onClick = { confirmInstall = false }) { Text("取消") } })
-    if (state.phase == UpdatePhase.CONFIRM_PENDING) AlertDialog(onDismissRequest = model::cancelInstall,
-        title = { Text("還有 ${state.pending} 段文字未送出") },
-        text = { Text("資料會保留於本機，更新不會清除或更改送出目的地。你也可以先取消，完成送出後再安裝。") },
-        confirmButton = { TextButton(onClick = { model.install(allowPending = true) }) { Text("保留並繼續") } },
-        dismissButton = { TextButton(onClick = model::cancelInstall) { Text("取消") } })
 }
 
 @Composable
 fun AppUpdatePrompt(state: AppUpdateState, model: AppUpdateViewModel, allowed: Boolean) {
-    if (allowed && state.prompt && state.update != null) AlertDialog(onDismissRequest = model::dismissPrompt,
+    if (!allowed) return
+    if (state.phase == UpdatePhase.CONFIRM_PENDING) {
+        AlertDialog(onDismissRequest = model::cancelInstall,
+            title = { Text("還有 ${state.pending} 段文字未送出") },
+            text = { Text("資料會保留於本機，更新不會清除或更改送出目的地。你也可以先取消，完成送出後再安裝。") },
+            confirmButton = { TextButton(onClick = { model.install(allowPending = true) }) { Text("保留並繼續") } },
+            dismissButton = { TextButton(onClick = model::cancelInstall) { Text("取消") } })
+        return
+    }
+    if (state.phase == UpdatePhase.PREPARING_INSTALL) {
+        AlertDialog(onDismissRequest = {}, title = { Text("準備安裝更新") },
+            text = { Text("正在停止收音並確認已保存的待送資料…") }, confirmButton = {})
+        return
+    }
+    if (state.phase == UpdatePhase.DOWNLOADING && state.prompt) {
+        AlertDialog(onDismissRequest = model::dismissPrompt, title = { Text("下載更新") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (state.progress < 0) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                else LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                Text(if (state.progress < 0) "正在下載…" else "已下載 ${state.progress}%")
+                Text("完成驗證後會接續安裝，Android 仍會要求確認。")
+            } },
+            confirmButton = { TextButton(onClick = model::dismissPrompt) { Text("收起進度") } },
+            dismissButton = { TextButton(onClick = model::cancelDownload) { Text("取消下載") } })
+        return
+    }
+    if (state.phase == UpdatePhase.DOWNLOADED && state.prompt) {
+        AlertDialog(onDismissRequest = model::dismissPrompt, title = { Text("更新尚未完成") },
+            text = { Text(state.message ?: "可重新嘗試安裝，或稍後在「我的 → App 更新」繼續。") },
+            confirmButton = { TextButton(onClick = { model.install() }) { Text("重試安裝") } },
+            dismissButton = { TextButton(onClick = model::dismissPrompt) { Text("稍後") } })
+        return
+    }
+    if (state.phase == UpdatePhase.AVAILABLE && state.prompt && state.update != null) AlertDialog(onDismissRequest = model::dismissPrompt,
         title = { Text("發現新版本 ${state.update.tag}") },
         text = { Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
             Text(state.update.notes)
-            Text("下載進度與安裝入口位於「我的 → App 更新」。")
+            state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Text("下載完成後會停止收音、確認待送文字並開啟 Android 安裝畫面；若在背景，返回 App 後會繼續。")
         } },
-        confirmButton = { TextButton(onClick = model::download) { Text("下載更新") } },
+        confirmButton = { TextButton(onClick = model::download) { Text("下載並安裝") } },
         dismissButton = { TextButton(onClick = model::dismissPrompt) { Text("稍後") } })
 }
