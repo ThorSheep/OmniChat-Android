@@ -81,7 +81,7 @@ class TranscriptionForegroundService : Service() {
         if (listening) return
         startVisibleService()
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            publish(EVENT_ERROR, message = "此裝置沒有可用的系統語音辨識服務。")
+            publish(EVENT_ERROR, message = "找不到可用的系統語音辨識服務。請至手機設定確認語音辨識服務已安裝並啟用，再重新嘗試。")
             stopTranscription()
             return
         }
