@@ -439,10 +439,18 @@ domain／data 行為測試至少逐步涵蓋：
 ## 16. GitHub 與測試版發布
 
 - 使用者已驗證目前功能並核准 Public 倉庫 `ThorSheep/OmniChat-Android`、首次提交與 `v0.1.0` 標籤。
-- 使用者指定只推送標籤，由 GitHub Actions 建置 Debug APK 並建立 Pre-release；不等待雲端建置完成，不上傳本機 APK。最終 APK 由使用者手動驗收，工作流程已觸發不等於建置成功。
-- 工作流程使用 Java 17 與 `:app:assembleDebug`，標籤須與 versionName 相符，使用 `docs/releases/<標籤>.md` 並發布 APK 與 SHA-256 校驗檔。發布使用內建 GITHUB_TOKEN 的 contents: write，不建立或提交個人 token。
+- 使用者核准自 v0.1.2 起使用固定 Release 簽章，由 GitHub Actions 建置 `:app:assembleRelease` 並建立 Pre-release；不等待雲端建置完成，不上傳本機 APK。金鑰及密碼僅使用本機環境變數或 GitHub Actions Secrets，缺少設定時不得退回臨時簽章。最終 APK 由使用者手動驗收，工作流程已觸發不等於建置成功。
+- 工作流程使用 Java 17，標籤須與 versionName 相符，versionCode 必須遞增，使用 `docs/releases/<標籤>.md` 並發布 APK 與 SHA-256 校驗檔。發布使用內建 GITHUB_TOKEN 的 contents: write，不建立或提交個人 token。
 - 若首次推送未產生建置紀錄，可使用 workflow_dispatch 輸入既有標籤，從 main 的工作流程 checkout 該標籤建置；不移動標籤，不改 App 程式或上傳本機 APK。
 - 公開提交前檢查完整檔案清單，排除後端參考 clone、實際 .env、local.properties、快取、建置產物、簽章私鑰與本機逐字稿／資料庫；只保留不含真實秘密的範例設定。
 - Android README 連向 `Evan1003/OmniChat`。使用者另行核准僅修改該後端遠端 README，追加 Android 倉庫連結；不得藉此改動後端程式、API、部署或本機參考 clone。後端仍是私人倉庫，連結不代表可公開讀取其內容。
-- Debug 簽章與正式固定發布簽章分開處理；目前不提交或上傳簽章金鑰，不承諾跨建置可直接覆蓋安裝，不新增商店發布流程。
+- Debug 與固定 Release 簽章分開；私鑰不得提交到倉庫或作為 Release 附件，只能由使用者安全備份及設定為 Secrets。舊 Debug 私鑰未保留時不能承諾無損覆蓋；固定簽章後須以兩個遞增版本驗證覆蓋安裝與資料保留。不新增商店發布流程。
 - 發布準備範圍為 .gitignore、AGENTS.md、README.md、.github/workflows/release.yml、docs/releases/v0.1.0.md，以及 Git 初始化／commit／remote／tag／push 與上述後端 README 單一文件變更；不改 App 功能或自動安裝。
+
+## 17. QR 掃描與 App 更新（v0.1.2 已核准範圍）
+
+- 新增討論室彈窗可透過 Google Code Scanner 16.1.0 掃描 `omnichat://join?code=...`；驗證六碼字元集 `23456789ABCDEFGHJKMNPQRSTUVWXYZ`，忽略未知 query 參數，填入欄位後由使用者儲存及確認加入。目前伺服器／帳號保持不變，不自動加入或開麥。掃描器位於 platform 層，UI 不直接呼叫 SDK；不支援時保留手動輸入。
+- GitHub 更新來源固定為 Public 倉庫 ThorSheep/OmniChat-Android；查詢已發布 Release，包含 Pre-release，排除草稿、不完整附件及舊版本，不內建 GitHub token。
+- App 在適當前景時機每天最多自動檢查一次，「我的」提供手動檢查；討論或收音中不顯示自動更新提示。下載需使用者操作，顯示進度與失敗狀態。
+- 安裝前驗證 SHA-256、套件 ID、較高 versionCode 與相同簽章，再使用 FileProvider 開啟 Android 安裝確認；不靜默安裝。先停止收音並保存段落，有待送文字時要求使用者明確確認保留後繼續，不丟棄或改送資料。
+- 不修改後端、REST／Socket 契約、收音器或舊測試流程。本次測試、建置與安裝由使用者手動執行；未驗證的新功能不得繼承舊功能的驗證狀態。

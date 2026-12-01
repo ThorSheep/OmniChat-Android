@@ -21,7 +21,9 @@ import com.example.meetingtranscript.presentation.AccountViewModel
 
 @Composable
 fun SettingsScreen(mode: ThemeMode, onModeChange: (ThemeMode) -> Unit, retry: () -> Unit,
-    accountState: AccountUiState, accountModel: AccountViewModel) {
+    accountState: AccountUiState, accountModel: AccountViewModel,
+    updateState: com.example.meetingtranscript.presentation.AppUpdateState,
+    updateModel: com.example.meetingtranscript.presentation.AppUpdateViewModel) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("使用者設定", style = MaterialTheme.typography.headlineMedium)
@@ -35,5 +37,7 @@ fun SettingsScreen(mode: ThemeMode, onModeChange: (ThemeMode) -> Unit, retry: ()
             }
         }
         Button(retry) { Text("重試待上傳逐字稿") }
+        HorizontalDivider(Modifier.padding(top = 20.dp, bottom = 12.dp))
+        AppUpdateSection(updateState, updateModel)
     }
 }

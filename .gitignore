@@ -3,6 +3,7 @@
 !.env.example
 server/.env
 .backend-reference/
+.codex-attachments/
 local.properties
 .gradle/
 .gradle-user-home/

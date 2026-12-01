@@ -34,6 +34,7 @@ fun RemoteMeetingScreen(
     onSettings: () -> Unit, onMinimize: () -> Unit, onOpenDiscussion: () -> Unit, onLegacy: () -> Unit,
     onReload: () -> Unit, onJoin: (String) -> Unit, onLeave: () -> Unit,
     onAdd: (String) -> Unit, onRemove: (String) -> Unit,
+    onScanQr: ((String?, String?) -> Unit) -> Unit,
     discussion: RemoteDiscussionState, transcript: DiscussionTranscriptState,
     onStart: () -> Unit, onStop: () -> Unit, onRetry: () -> Unit,
     onConfirmChange: () -> Unit, onCancelChange: () -> Unit, onHistory: () -> Unit,
@@ -43,6 +44,9 @@ fun RemoteMeetingScreen(
     var inputVisible by remember(identity) { mutableStateOf(false) }
     var pendingAdd by remember(identity) { mutableStateOf(false) }
     var code by remember(identity) { mutableStateOf("") }
+    var scanning by remember(identity) { mutableStateOf(false) }
+    var scanMessage by remember(identity) { mutableStateOf<String?>(null) }
+    val scanAllowed by rememberUpdatedState(isForeground && inputVisible)
     var menuId by remember(identity) { mutableStateOf<String?>(null) }
     var confirmJoin by remember(identity) { mutableStateOf<SavedDiscussionRoom?>(null) }
     var confirmRemove by remember(identity) { mutableStateOf<SavedDiscussionRoom?>(null) }
@@ -141,7 +145,7 @@ fun RemoteMeetingScreen(
                         }
                     }
                     item {
-                        Button(enabled = ready, onClick = { code = ""; inputVisible = true }) { Text("新增討論室入口") }
+                        Button(enabled = ready, onClick = { code = ""; scanMessage = null; inputVisible = true }) { Text("新增討論室入口") }
                         Text("保存常用代碼，一次只加入一個討論室。", style = MaterialTheme.typography.bodySmall)
                     }
                     val entries = meeting.saved.entries.filterNot { room != null && (room.id == it.roomId || room.code == it.code) }
@@ -189,6 +193,22 @@ fun RemoteMeetingScreen(
         title = { Text("新增討論室入口") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(code, { code = it.trim().uppercase(Locale.ROOT) }, label = { Text("六碼代碼") }, singleLine = true, enabled = ready)
+                TextButton(enabled = ready && !scanning, onClick = {
+                    scanning = true
+                    scanMessage = null
+                    onScanQr { raw, error ->
+                        scanning = false
+                        if (scanAllowed) {
+                            if (error != null) scanMessage = error
+                            else if (raw != null) {
+                                val parsed = RoomQrCodeParser.parse(raw)
+                                if (parsed == null) scanMessage = "這不是有效的 OmniChat 討論室 QR Code。"
+                                else { code = parsed; scanMessage = "已填入代碼，請確認目前伺服器後儲存。" }
+                            }
+                        }
+                    }
+                }) { Text(if (scanning) "正在掃描…" else "掃描 QR Code") }
+                scanMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 Text("僅保存在本機；首次加入後取得正式名稱。")
                 meeting.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }

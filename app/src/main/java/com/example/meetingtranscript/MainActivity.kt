@@ -90,6 +90,14 @@ import com.example.meetingtranscript.ui.CompactDiscussionBar
 import com.example.meetingtranscript.ui.rememberDiscussionTranscriptState
 import com.example.meetingtranscript.domain.RemoteCaptureState
 import com.example.meetingtranscript.domain.TranscriptDestination
+import com.example.meetingtranscript.data.platform.AppUpdateInstaller
+import com.example.meetingtranscript.data.platform.GitHubAppUpdateRepository
+import com.example.meetingtranscript.data.platform.RoomQrScanner
+import com.example.meetingtranscript.presentation.AppUpdateViewModel
+import com.example.meetingtranscript.presentation.AppUpdateViewModelFactory
+import com.example.meetingtranscript.ui.AppUpdatePrompt
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     private var latestViewModel: TranscriptViewModel? = null
@@ -121,12 +129,46 @@ class MainActivity : ComponentActivity() {
             latestViewModel = viewModel
             val state by viewModel.uiState.collectAsState()
             val services = remember { AccountServices.get(applicationContext) }
+            val appContext = applicationContext
+            val qrScanner = remember { RoomQrScanner(this@MainActivity) }
+            val updateModel: AppUpdateViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = AppUpdateViewModelFactory(
+                GitHubAppUpdateRepository(appContext),
+                prepareInstallation = {
+                    services.discussion.stopRecording()
+                    check(services.discussion.state.value.capture != RemoteCaptureState.RECORDING) {
+                        "請先停止收音再安裝。"
+                    }
+                    if (viewModel.uiState.value.isTranscribing) {
+                        appContext.startService(Intent(appContext, TranscriptionForegroundService::class.java)
+                            .setAction(TranscriptionForegroundService.ACTION_STOP))
+                        check(withTimeoutOrNull(5_000) { viewModel.uiState.first { !it.isTranscribing } } != null) {
+                            "收音尚未停止，請稍後再安裝。"
+                        }
+                    }
+                    AppUpdateInstaller(appContext).pendingCount()
+                },
+                launchInstaller = { path ->
+                    val installer = AppUpdateInstaller(appContext)
+                    installer.verify(path)
+                    if (!installer.canInstall()) {
+                        installer.requestPermission()
+                        "允許安裝後，請返回此頁再按一次「安裝更新」。"
+                    } else {
+                        installer.install(path)
+                        "已開啟系統安裝畫面；若取消，可再次安裝。"
+                    }
+                },
+            ))
+            val updateState by updateModel.state.collectAsState()
             val accountModel: AccountViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = AccountViewModelFactory(
                 services.profiles, services.auth, services.discussion::pause, services.discussion::retryCurrent))
             val accountState by accountModel.state.collectAsState()
             val meetingModel: MeetingViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = MeetingViewModelFactory(services.meetings, services.savedRooms, services.discussion))
             val meetingState by meetingModel.state.collectAsState()
             val discussionState by meetingModel.discussionState.collectAsState()
+            val allowUpdatePrompt = !accountState.busy && !meetingState.busy && meetingState.room == null && state.activeRoomId == null &&
+                !state.isTranscribing && discussionState.capture != RemoteCaptureState.RECORDING
+            LaunchedEffect(allowUpdatePrompt) { if (allowUpdatePrompt) updateModel.check(automatic = true) }
             val signedIn = accountState.auth as? AuthState.SignedIn
             val historyModel: com.example.meetingtranscript.presentation.RemoteHistoryViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                 factory = com.example.meetingtranscript.presentation.RemoteHistoryViewModelFactory(services.meetings, services.auth, services.profiles))
@@ -192,6 +234,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             MeetingAppTheme(state.themeMode) {
+                AppUpdatePrompt(updateState, updateModel, allowUpdatePrompt)
                 // Keep each Scaffold at its own final size during the vertical discussion transition.
                 // Inside the main Scaffold only the page content slides; the bottom navigation stays fixed.
                 val discussionTransition = updateTransition(destination == "discussion", label = "Discussion navigation")
@@ -282,6 +325,7 @@ class MainActivity : ComponentActivity() {
                             onLegacy = { destination = "legacy_rooms" }, onReload = meetingModel::reload,
                             onJoin = meetingModel::join, onLeave = meetingModel::leave,
                             onAdd = meetingModel::add, onRemove = meetingModel::remove,
+                            onScanQr = qrScanner::scan,
                             discussion = discussionState, transcript = transcript,
                             onStart = {
                                 if (state.isTranscribing && discussionState.capture != RemoteCaptureState.RECORDING) {
@@ -328,7 +372,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         "settings" -> SettingsScreen(state.themeMode, viewModel::setThemeMode,
-                            { Thread { TranscriptOutbox(applicationContext).flush() }.start() }, accountState, accountModel)
+                            { Thread { TranscriptOutbox(applicationContext).flush() }.start() }, accountState, accountModel,
+                            updateState, updateModel)
                         else -> Text("請選擇下方功能。", Modifier.padding(24.dp))
                     } } }
                     }

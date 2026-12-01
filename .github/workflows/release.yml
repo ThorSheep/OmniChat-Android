@@ -6,7 +6,7 @@ on:
       tag:
         description: Existing release tag to build
         required: true
-        default: v0.1.0
+        default: v0.1.2
   push:
     tags:
       - 'v*'
@@ -36,8 +36,26 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Build debug APK
-        run: bash ./gradlew --no-daemon :app:assembleDebug
+      - name: Restore fixed release signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo 'Missing release signing secret'; exit 1; }
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/omnichat-release.jks"
+
+      - name: Build signed release APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/omnichat-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/omnichat-release.jks"
 
       - name: Prepare APK and checksum
         env:
@@ -45,11 +63,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected tag vMAJOR.MINOR.PATCH'; exit 1; }
-          version=$(python3 -c 'import json; print(json.load(open("app/build/outputs/apk/debug/output-metadata.json"))["elements"][0]["versionName"])')
+          version=$(python3 -c 'import json; print(json.load(open("app/build/outputs/apk/release/output-metadata.json"))["elements"][0]["versionName"])')
           [[ "$RELEASE_TAG" == "v$version" ]] || { echo 'Tag must match Android versionName'; exit 1; }
           mkdir -p release-assets
-          cp app/build/outputs/apk/debug/app-debug.apk "release-assets/OmniChat-$RELEASE_TAG-debug.apk"
-          (cd release-assets && sha256sum "OmniChat-$RELEASE_TAG-debug.apk" > SHA256SUMS.txt)
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/OmniChat-$RELEASE_TAG-release.apk"
+          (cd release-assets && sha256sum "OmniChat-$RELEASE_TAG-release.apk" > SHA256SUMS.txt)
 
       - name: Publish prerelease
         env:
