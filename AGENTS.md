@@ -145,7 +145,7 @@ interface TranscriptSubmissionRepository
 - 伺服器與討論室是不同概念，目標關係為 `ServerProfile -> AuthSession -> RemoteMeetingRoom`。
 - Server Profile 至少包含本機 UUID、顯示名稱及 HTTPS API base URL。
 - 新增伺服器彈窗可從集中管理的預設列表選取，目前提供使用者指定的 OmniChat Cloudflare 測試 API 網址。選取只填入表單網址，名稱空白才填入預設名稱，欄位仍可編輯；按儲存才建立 Server Profile，不自動連線或登入。預設不是最終產品端點，不覆寫已保存的伺服器；編輯既有設定沿用原 HTTPS 驗證及登出限制。
-- 預設伺服器由 `app/src/main/assets/server_presets.json` 管理，根節點為陣列，每項包含 `name`、`baseUrl`。沿用 HTTPS base URL 驗證；讀取失敗須提示且保留手動輸入。本批預設測試網址為 `https://engineer-jersey-taking-luke.trycloudflare.com/`；修改清單須重新建置發布，不自動修改既有 Server Profile。
+- 預設伺服器由 `app/src/main/assets/server_presets.json` 管理，根節點為陣列，每項包含 `name`、`baseUrl`。沿用 HTTPS base URL 驗證；讀取失敗須提示且保留手動輸入。本批預設測試網址為 `https://specialist-introduces-receive-passport.trycloudflare.com/`；修改清單須重新建置發布，不自動修改既有 Server Profile。
 - 不同 Server Profile 的 token、目前房間、outbox、訊息與歷史狀態必須隔離。
 - 使用者可編輯 Quick Tunnel URL；變更 URL 不得把舊 outbox 靜默改送到新伺服器。
 - 連線前可唯讀檢查 `/health` 與 `/ready`，但健康檢查失敗不得遺失本機資料。
