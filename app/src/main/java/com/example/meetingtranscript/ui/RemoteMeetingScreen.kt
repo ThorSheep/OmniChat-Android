@@ -40,6 +40,8 @@ fun RemoteMeetingScreen(
     discussion: RemoteDiscussionState, transcript: DiscussionTranscriptState,
     onStart: () -> Unit, onStop: () -> Unit, onRetry: () -> Unit,
     onConfirmChange: () -> Unit, onCancelChange: () -> Unit, onHistory: () -> Unit,
+    thresholdDb: Float, onThresholdChange: (Float) -> Unit,
+    onThresholdFinished: () -> Unit, onThresholdReset: () -> Unit, thresholdMessage: String?,
 ) {
     val user = (account.auth as? AuthState.SignedIn)?.user
     val identity = "${account.selectedId}:${user?.id}:${account.selected?.baseUrl}"
@@ -56,6 +58,7 @@ fun RemoteMeetingScreen(
     var confirmRemove by remember(identity) { mutableStateOf<SavedDiscussionRoom?>(null) }
     var confirmLeave by remember(identity) { mutableStateOf(false) }
     var membersVisible by remember(identity) { mutableStateOf(false) }
+    var thresholdExpanded by remember(identity, meeting.room?.id) { mutableStateOf(false) }
     val identityMatches = user != null && account.selectedId == meeting.serverId && user.id == meeting.userId
     val ready = isForeground && identityMatches && !account.busy && !meeting.busy && !meeting.requiresLogin
     val room = meeting.room
@@ -107,6 +110,15 @@ fun RemoteMeetingScreen(
                 }
                 Text("成員發言與 AI 回覆會顯示在右側逐字稿面板。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = onHistory) { Text("查看討論紀錄") }
+                if (discussion.captureMode == CaptureMode.SPEECH_UPLOAD) {
+                    TextButton(onClick = { thresholdExpanded = !thresholdExpanded }) {
+                        Text(if (thresholdExpanded) "收起收音靈敏度" else "收音靈敏度")
+                    }
+                    if (thresholdExpanded) AudioThresholdSettings(thresholdDb, discussion.audioLevel,
+                        matchingTarget && discussion.capture == RemoteCaptureState.RECORDING,
+                        onThresholdChange, onThresholdFinished, onThresholdReset)
+                    thresholdMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
                 discussion.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 meeting.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

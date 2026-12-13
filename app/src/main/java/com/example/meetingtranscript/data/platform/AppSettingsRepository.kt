@@ -2,6 +2,7 @@ package com.example.meetingtranscript.data.platform
 
 import android.content.Context
 import com.example.meetingtranscript.domain.CaptureMode
+import com.example.meetingtranscript.domain.AudioThreshold
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
@@ -15,4 +16,9 @@ class AppSettingsRepository(context: Context) {
         CaptureMode.valueOf(preferences.getString("capture_mode", CaptureMode.SYSTEM.name) ?: CaptureMode.SYSTEM.name)
     }.getOrDefault(CaptureMode.SYSTEM)
     fun setCaptureMode(mode: CaptureMode) { check(preferences.edit().putString("capture_mode", mode.name).commit()) }
+    fun audioThresholdDb(): Float = AudioThreshold.normalized(
+        preferences.getFloat("audio_threshold_db", AudioThreshold.defaultDb))
+    fun setAudioThresholdDb(db: Float) {
+        check(preferences.edit().putFloat("audio_threshold_db", AudioThreshold.normalized(db)).commit())
+    }
 }

@@ -26,6 +26,13 @@ class RemoteTranscriptSubmissionRepository(
     @Volatile private var stopCapture: (() -> Unit)? = null
     @Volatile private var client: RealtimeMeetingClient? = null
     private var selectedCaptureMode = CaptureMode.SYSTEM
+    @Volatile private var selectedAudioThresholdDb: Float? = null
+    val audioThresholdDb: Float get() = selectedAudioThresholdDb ?: AudioThreshold.defaultDb
+
+    fun setAudioThreshold(db: Float) { selectedAudioThresholdDb = AudioThreshold.normalized(db) }
+    fun initializeAudioThreshold(db: Float) {
+        if (selectedAudioThresholdDb == null) setAudioThreshold(db)
+    }
 
     init {
         if (speechUploads != null) scope.launch {

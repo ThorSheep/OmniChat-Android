@@ -7,6 +7,53 @@ class UtteranceSegmenterTest {
     private val voice = ShortArray(320) { 3000 }
     private val silence = ShortArray(320)
 
+    @Test fun decibelThresholdPreservesTheOldDefaultAndRejectsInvalidSettings() {
+        assertEquals(0.02f, AudioThreshold.amplitude(AudioThreshold.defaultDb), 0.000001f)
+        assertEquals(AudioThreshold.MIN_DB, AudioThreshold.normalized(-100f), 0f)
+        assertEquals(AudioThreshold.MAX_DB, AudioThreshold.normalized(0f), 0f)
+        assertEquals(AudioThreshold.defaultDb, AudioThreshold.normalized(Float.NaN), 0f)
+        assertEquals(AudioThreshold.defaultDb, AudioThreshold.normalized(Float.POSITIVE_INFINITY), 0f)
+        assertEquals(AudioThreshold.MIN_DB, AudioThreshold.levelDb(0f), 0f)
+        assertEquals(-20f, AudioThreshold.levelDb(0.1f), 0.001f)
+    }
+
+    @Test fun loweringThresholdDetectsQuietSpeechWithoutRecreatingTheSegmenter() {
+        val segmenter = UtteranceSegmenter()
+        val quietVoice = ShortArray(320) { 400 }
+        repeat(20) { assertNull(segmenter.accept(quietVoice)) }
+        segmenter.updateThreshold(AudioThreshold.amplitude(-45f))
+        repeat(20) { assertNull(segmenter.accept(quietVoice)) }
+        val result = requireNotNull(segmenter.finish())
+        assertEquals(3200L, result.startSample)
+        assertEquals(9600, result.samples.size) // 200 ms pre-roll and 400 ms speech.
+    }
+
+    @Test fun raisingThresholdCutsAfterTheNormalSilencePeriodAndKeepsTheNextWordPrefix() {
+        val segmenter = UtteranceSegmenter()
+        repeat(20) { segmenter.accept(voice) }
+        segmenter.updateThreshold(AudioThreshold.amplitude(-10f))
+        repeat(34) { assertNull(segmenter.accept(voice)) }
+        val first = requireNotNull(segmenter.accept(voice))
+        assertEquals(0L, first.startSample)
+        assertEquals(9600, first.samples.size) // Original speech plus the protected 200 ms tail.
+        repeat(20) { assertNull(segmenter.accept(voice)) }
+        segmenter.updateThreshold(AudioThreshold.amplitude(-40f))
+        repeat(20) { assertNull(segmenter.accept(voice)) }
+        val second = requireNotNull(segmenter.finish())
+        assertEquals(20800L, second.startSample)
+        assertEquals(9600, second.samples.size)
+        assertNull(segmenter.finish())
+    }
+
+    @Test fun changingThresholdMidWordDoesNotResetOrDuplicateTheActiveUtterance() {
+        val segmenter = UtteranceSegmenter()
+        repeat(10) { segmenter.accept(voice) }
+        segmenter.updateThreshold(AudioThreshold.amplitude(-40f))
+        repeat(10) { segmenter.accept(voice) }
+        assertEquals(6400, requireNotNull(segmenter.finish()).samples.size)
+        assertNull(segmenter.finish())
+    }
+
     @Test fun silenceAndShortClicksDoNotBecomeUploads() {
         val segmenter = UtteranceSegmenter()
         repeat(100) { assertNull(segmenter.accept(silence)) }

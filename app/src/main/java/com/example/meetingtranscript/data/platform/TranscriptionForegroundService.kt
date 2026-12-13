@@ -141,9 +141,11 @@ class TranscriptionForegroundService : Service() {
         try {
             services.speechUploads.open(target)
             remote.setCaptureMode(CaptureMode.SPEECH_UPLOAD)
+            remote.initializeAudioThreshold(AppSettingsRepository(applicationContext).audioThresholdDb())
             listening = true
             remote.recordingStarted(target, "正在確認實際收音裝置", ::stopTranscription)
             val recorder = PcmUtteranceRecorder(applicationContext,
+                thresholdDb = { remote.audioThresholdDb },
                 onUtterance = { started, duration, rate, bytes ->
                     services.speechUploads.enqueue(SpeechAudioRecord(target = target, startedAt = started,
                         durationMs = duration, sampleRate = rate), bytes)

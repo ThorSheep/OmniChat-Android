@@ -191,6 +191,15 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(state.captureMode, discussionState.capture) {
                 services.discussion.setCaptureMode(state.captureMode)
             }
+            LaunchedEffect(state.audioThresholdDb) { services.discussion.setAudioThreshold(state.audioThresholdDb) }
+            val changeThreshold: (Float) -> Unit = { db ->
+                viewModel.previewAudioThreshold(db)
+                services.discussion.setAudioThreshold(viewModel.uiState.value.audioThresholdDb)
+            }
+            val resetThreshold: () -> Unit = {
+                viewModel.resetAudioThreshold()
+                services.discussion.setAudioThreshold(viewModel.uiState.value.audioThresholdDb)
+            }
             val signedIn = accountState.auth as? AuthState.SignedIn
             val historyModel: com.example.meetingtranscript.presentation.RemoteHistoryViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                 factory = com.example.meetingtranscript.presentation.RemoteHistoryViewModelFactory(services.meetings, services.auth, services.profiles))
@@ -349,6 +358,9 @@ class MainActivity : ComponentActivity() {
                             onAdd = meetingModel::add, onRemove = meetingModel::remove,
                             onScanQr = qrScanner::scan,
                             discussion = discussionState, transcript = transcript,
+                            thresholdDb = state.audioThresholdDb, onThresholdChange = changeThreshold,
+                            onThresholdFinished = viewModel::saveAudioThreshold, onThresholdReset = resetThreshold,
+                            thresholdMessage = state.message?.takeIf { it.startsWith("音量門檻") },
                             onStart = {
                                 if (state.isTranscribing && discussionState.capture != RemoteCaptureState.RECORDING) {
                                     services.discussion.reportMessage("請先停止舊測試討論室的收音。")
@@ -398,7 +410,10 @@ class MainActivity : ComponentActivity() {
                         "settings" -> SettingsScreen(state.themeMode, viewModel::setThemeMode,
                             { services.discussion.retryCurrent(); Thread { TranscriptOutbox(appContext).flush() }.start() }, accountState, accountModel,
                             updateState, updateModel, state.captureMode, viewModel::setCaptureMode,
-                            !state.isTranscribing && discussionState.capture != RemoteCaptureState.RECORDING, state.message)
+                            !state.isTranscribing && discussionState.capture != RemoteCaptureState.RECORDING, state.message,
+                            state.audioThresholdDb, discussionState.audioLevel,
+                            discussionState.captureMode == CaptureMode.SPEECH_UPLOAD && discussionState.capture == RemoteCaptureState.RECORDING,
+                            changeThreshold, viewModel::saveAudioThreshold, resetThreshold)
                         else -> Text("請選擇下方功能。", Modifier.padding(24.dp))
                     } } }
                     }

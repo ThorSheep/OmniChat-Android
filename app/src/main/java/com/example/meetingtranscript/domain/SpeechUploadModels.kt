@@ -4,6 +4,17 @@ import java.time.Instant
 import java.util.UUID
 
 enum class CaptureMode { SYSTEM, SPEECH_UPLOAD }
+
+/** Digital RMS level, relative to full scale; this is not acoustic sound pressure. */
+object AudioThreshold {
+    const val MIN_DB = -60f
+    const val MAX_DB = -10f
+    val defaultDb: Float = (20.0 * kotlin.math.log10(0.02)).toFloat()
+    fun normalized(db: Float): Float = if (db.isFinite()) db.coerceIn(MIN_DB, MAX_DB) else defaultDb
+    fun amplitude(db: Float): Float = Math.pow(10.0, normalized(db) / 20.0).toFloat()
+    fun levelDb(level: Float): Float = if (level.isFinite() && level > 0f)
+        (20.0 * kotlin.math.log10(level.toDouble())).toFloat().coerceIn(MIN_DB, 0f) else MIN_DB
+}
 enum class SpeechUploadStatus { PENDING, UPLOADING, FAILED, COMPLETED }
 
 data class SpeechSubmitResult(

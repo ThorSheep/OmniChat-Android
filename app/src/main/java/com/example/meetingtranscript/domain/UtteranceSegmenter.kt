@@ -7,7 +7,7 @@ data class PcmUtterance(val startSample: Long, val samples: ShortArray)
 /** Energy-based segmentation, not speaker identification or a neural speech detector. */
 class UtteranceSegmenter(
     private val sampleRate: Int = 16_000,
-    private val threshold: Float = 0.02f,
+    private var threshold: Float = 0.02f,
     private val silenceMs: Int = 700,
     private val minimumSpeechMs: Int = 300,
     private val maximumMs: Int = 15_000,
@@ -23,6 +23,12 @@ class UtteranceSegmenter(
     private var quietSamples = 0
     var level: Float = 0f
         private set
+
+    /** Called by the capture thread between frames; keeps the active utterance and prefix. */
+    fun updateThreshold(value: Float) {
+        require(value.isFinite() && value > 0f && value <= 1f)
+        threshold = value
+    }
 
     fun accept(samples: ShortArray): PcmUtterance? {
         require(samples.size <= sampleRate / 10) { "Audio frames must not exceed 100 ms" }

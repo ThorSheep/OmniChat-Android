@@ -9,6 +9,7 @@ import com.example.meetingtranscript.domain.MeetingRoom
 import com.example.meetingtranscript.domain.MeetingRoomRepository
 import com.example.meetingtranscript.domain.TranscriptSession
 import com.example.meetingtranscript.domain.CaptureMode
+import com.example.meetingtranscript.domain.AudioThreshold
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +25,7 @@ data class TranscriptUiState(
     val activeRoomId: String? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val captureMode: CaptureMode = CaptureMode.SYSTEM,
+    val audioThresholdDb: Float = AudioThreshold.defaultDb,
     val message: String? = null,
 )
 
@@ -33,7 +35,20 @@ class TranscriptViewModel(private val meetingRooms: MeetingRoomRepository, priva
     val uiState: StateFlow<TranscriptUiState> = _uiState.asStateFlow()
 
     init { _uiState.value = _uiState.value.copy(rooms = meetingRooms.list(), themeMode = settings.themeMode(),
-        selectedRoomId = settings.lastRoomId(), captureMode = settings.captureMode()) }
+        selectedRoomId = settings.lastRoomId(), captureMode = settings.captureMode(), audioThresholdDb = settings.audioThresholdDb()) }
+
+    fun previewAudioThreshold(db: Float) {
+        _uiState.value = _uiState.value.copy(audioThresholdDb = AudioThreshold.normalized(db))
+    }
+
+    fun saveAudioThreshold() {
+        try {
+            settings.setAudioThresholdDb(_uiState.value.audioThresholdDb)
+            _uiState.value = _uiState.value.copy(message = null)
+        } catch (_: Exception) { fail("音量門檻儲存失敗，目前設定仍暫時生效，請重試。") }
+    }
+
+    fun resetAudioThreshold() { previewAudioThreshold(AudioThreshold.defaultDb); saveAudioThreshold() }
 
     fun setThemeMode(mode: ThemeMode) { settings.setThemeMode(mode); _uiState.value = _uiState.value.copy(themeMode = mode) }
 

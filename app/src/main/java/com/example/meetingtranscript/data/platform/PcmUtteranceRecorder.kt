@@ -9,6 +9,7 @@ import android.media.MediaRecorder
 import android.os.Build
 import com.example.meetingtranscript.domain.PcmUtterance
 import com.example.meetingtranscript.domain.UtteranceSegmenter
+import com.example.meetingtranscript.domain.AudioThreshold
 import java.time.Instant
 
 /** Continuous capture; cutting files never closes/reopens the microphone. */
@@ -17,6 +18,7 @@ class PcmUtteranceRecorder(
     private val onUtterance: (Instant, Long, Int, ByteArray) -> Unit,
     private val onMeter: (String, Float) -> Unit,
     private val onFailure: (String) -> Unit,
+    private val thresholdDb: () -> Float = { AudioThreshold.defaultDb },
 ) {
     private val manager = context.applicationContext.getSystemService(AudioManager::class.java)
     private var audio: AudioRecord? = null
@@ -103,6 +105,7 @@ class PcmUtteranceRecorder(
                 if (!running) break
                 if (count <= 0) android.util.Log.w("OmniChatPCM", "read_error=$count")
                 check(count > 0) { "麥克風讀取失敗。" }
+                segmenter.updateThreshold(AudioThreshold.amplitude(thresholdDb()))
                 deliver(segmenter.accept(samples.copyOf(count)))
                 processed += count
                 if (processed - lastMeter >= rate / 10) {
