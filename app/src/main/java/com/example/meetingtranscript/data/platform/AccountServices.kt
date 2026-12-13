@@ -8,6 +8,7 @@ import com.example.meetingtranscript.domain.AuthState
 /** Shared across Activity recreation; no Activity context or password is retained. */
 class AccountServices private constructor(context: Context) {
     val profiles = ServerProfileStore(context.applicationContext)
+    val serverPresets = ServerPresetCatalog(context.applicationContext)
     private val http = OmniChatHttpClient(profiles)
     val auth = RemoteAuthRepository(
         OmniChatAuthApi(http, Build.MODEL, BuildConfig.VERSION_NAME),

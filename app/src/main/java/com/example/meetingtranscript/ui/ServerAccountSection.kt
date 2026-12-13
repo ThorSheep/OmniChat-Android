@@ -21,14 +21,20 @@ import androidx.compose.ui.unit.dp
 import com.example.meetingtranscript.domain.AuthState
 import com.example.meetingtranscript.domain.ServerProfile
 import com.example.meetingtranscript.domain.UserRole
+import com.example.meetingtranscript.domain.ServerPresetSource
 import com.example.meetingtranscript.presentation.AccountUiState
 import com.example.meetingtranscript.presentation.AccountViewModel
+import com.example.meetingtranscript.presentation.ServerPresetUiState
 
 /** Optional form shortcuts; selecting one never creates a profile or changes an existing endpoint. */
 @Composable
 fun ServerAccountSection(state: AccountUiState, model: AccountViewModel) {
+    val presets by model.serverPresets.collectAsState()
     var editorVisible by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ServerProfile?>(null) }
+    LaunchedEffect(editorVisible, editing?.id) {
+        if (editorVisible && editing == null) model.refreshServerPresets()
+    }
     var actions by remember { mutableStateOf<ServerProfile?>(null) }
     var deleting by remember { mutableStateOf<ServerProfile?>(null) }
     var loginVisible by remember { mutableStateOf(false) }
@@ -140,7 +146,7 @@ fun ServerAccountSection(state: AccountUiState, model: AccountViewModel) {
             confirmButton = { TextButton(enabled = !state.busy, onClick = { deleting = null }) { Text("取消") } })
     }
     if (editorVisible) {
-        ServerEditor(editing, state.busy, state.message, { editorVisible = false }) { name, url ->
+        ServerEditor(editing, state.busy, state.message, presets, model::refreshServerPresets, { editorVisible = false }) { name, url ->
             model.save(editing, name, url) { editorVisible = false }
         }
     }
@@ -210,12 +216,9 @@ private fun AccountEditDialog(mode: String, initialName: String, busy: Boolean, 
 }
 
 @Composable
-private fun ServerEditor(profile: ServerProfile?, busy: Boolean, error: String?, dismiss: () -> Unit, save: (String, String) -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val presetResult = remember(context) {
-        runCatching { com.example.meetingtranscript.data.platform.ServerPresetCatalog.load(context) }
-    }
-    val serverPresets = presetResult.getOrDefault(emptyList())
+private fun ServerEditor(profile: ServerProfile?, busy: Boolean, error: String?, presets: ServerPresetUiState,
+    refreshPresets: () -> Unit, dismiss: () -> Unit, save: (String, String) -> Unit) {
+    val serverPresets = presets.snapshot?.entries.orEmpty()
     var name by remember(profile?.id) { mutableStateOf(profile?.displayName.orEmpty()) }
     var url by remember(profile?.id) { mutableStateOf(profile?.baseUrl.orEmpty()) }
     var presetsExpanded by remember(profile?.id) { mutableStateOf(false) }
@@ -243,10 +246,21 @@ private fun ServerEditor(profile: ServerProfile?, busy: Boolean, error: String?,
                         }
                     }
                 }
+                Text(when (presets.snapshot?.source) {
+                    ServerPresetSource.REMOTE -> "目前使用最新取得的遠端清單"
+                    ServerPresetSource.CACHE -> "目前使用上次保存的清單"
+                    ServerPresetSource.BUNDLED -> "目前使用 App 內建清單"
+                    else -> "尚無可用清單"
+                }, style = MaterialTheme.typography.bodySmall)
+                if (presets.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                TextButton(enabled = !presets.loading, onClick = refreshPresets) {
+                    Text(if (presets.loading) "正在更新清單…" else "重新整理清單")
+                }
                 Text("也可自行輸入名稱及網址；預設測試網址可能隨 Tunnel 更新。", style = MaterialTheme.typography.bodySmall)
-                if (presetResult.isFailure) Text("預設伺服器清單無法讀取，請手動輸入名稱與 API 網址。",
+                (presets.error ?: presets.snapshot?.notice)?.let { Text(it,
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                else if (serverPresets.isEmpty()) Text("目前沒有預設伺服器，請手動輸入。", style = MaterialTheme.typography.bodySmall)
+                }
+                if (!presets.loading && serverPresets.isEmpty()) Text("目前沒有預設伺服器，請手動輸入。", style = MaterialTheme.typography.bodySmall)
             }
             OutlinedTextField(name, { name = it }, label = { Text("伺服器名稱") }, singleLine = true, enabled = !busy)
             OutlinedTextField(url, { url = it }, label = { Text("API HTTPS 網址") }, singleLine = true, enabled = !busy,

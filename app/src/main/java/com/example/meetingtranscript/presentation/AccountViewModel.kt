@@ -8,9 +8,12 @@ import com.example.meetingtranscript.data.platform.ServerProfileSettings
 import com.example.meetingtranscript.domain.AuthRepository
 import com.example.meetingtranscript.domain.AuthState
 import com.example.meetingtranscript.domain.ServerProfile
+import com.example.meetingtranscript.domain.ServerPresetRepository
+import com.example.meetingtranscript.domain.ServerPresetSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -27,18 +30,44 @@ data class AccountUiState(
     val selected: ServerProfile? get() = profiles.firstOrNull { it.id == selectedId }
 }
 
+data class ServerPresetUiState(
+    val snapshot: ServerPresetSnapshot? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
 class AccountViewModel(
     private val profiles: ServerProfileSettings,
     private val auth: AuthRepository,
     private val actionScope: CoroutineScope? = null,
     private val beforeChange: suspend () -> Int = { 0 },
     private val resumeSession: () -> Unit = {},
+    private val presets: ServerPresetRepository? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(AccountUiState())
     val state = mutableState.asStateFlow()
     private var pendingChange: (suspend () -> Unit)? = null
+    // Catalog refresh must not acquire the account busy flag or overwrite login state.
+    private val mutablePresets = MutableStateFlow(ServerPresetUiState())
+    val serverPresets = mutablePresets.asStateFlow()
+    private var presetRequest: Job? = null
 
     init { runAction { reload(); restore() } }
+
+    fun refreshServerPresets() {
+        val catalog = presets ?: return
+        if (presetRequest?.isActive == true) return
+        mutablePresets.value = mutablePresets.value.copy(loading = true, error = null)
+        presetRequest = (actionScope ?: viewModelScope).launch {
+            try {
+                mutablePresets.value = mutablePresets.value.copy(snapshot = catalog.local())
+                mutablePresets.value = mutablePresets.value.copy(snapshot = catalog.refresh())
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) {
+                mutablePresets.value = mutablePresets.value.copy(error = "清單更新失敗，可重新整理或手動輸入。")
+            } finally { mutablePresets.value = mutablePresets.value.copy(loading = false) }
+        }
+    }
 
     fun select(id: String) = change {
         withContext(Dispatchers.IO) { profiles.select(id) }
@@ -195,8 +224,9 @@ class AccountViewModel(
 }
 
 class AccountViewModelFactory(private val profiles: ServerProfileSettings, private val auth: AuthRepository,
-    private val beforeChange: suspend () -> Int = { 0 }, private val resumeSession: () -> Unit = {}) : ViewModelProvider.Factory {
+    private val beforeChange: suspend () -> Int = { 0 }, private val resumeSession: () -> Unit = {},
+    private val presets: ServerPresetRepository? = null) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = AccountViewModel(profiles, auth,
-        beforeChange = beforeChange, resumeSession = resumeSession) as T
+        beforeChange = beforeChange, resumeSession = resumeSession, presets = presets) as T
 }

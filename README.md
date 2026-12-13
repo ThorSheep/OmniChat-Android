@@ -49,7 +49,9 @@ v0.1.1 及以前的功能已由使用者驗證完成；QR 掃描、App 更新，
 
 開發規範見 [AGENTS.md](AGENTS.md)。`server/` 是保留的舊測試服務，正式後端請使用上方獨立倉庫。
 
-預設伺服器清單位於 [server_presets.json](app/src/main/assets/server_presets.json)。根節點為陣列，每筆使用 `name`（顯示名稱）與 `baseUrl`（HTTPS API 網址），可新增、刪除或修改項目；請勿填 Web 前端網址。修改後需重新建置發布 App，且不會覆寫使用者已保存的伺服器設定。清單讀取失敗時仍可手動輸入。
+預設伺服器清單位於 [server_presets.json](app/src/main/assets/server_presets.json)。根節點為陣列，每筆使用字串 `name`（顯示名稱）與 `baseUrl`（HTTPS API 網址）；請勿填 Web 前端網址。清單上限為 64 KiB、100 筆。
+
+支援遠端清單的 App 在開啟「新增伺服器」時，會從此檔的 [main 分支公開網址](https://raw.githubusercontent.com/ThorSheep/OmniChat-Android/main/app/src/main/assets/server_presets.json) 背景更新，並提供「重新整理清單」。首次需安裝支援此功能的新版；之後修改 JSON 並推送 main 即可，不必另外發布 APK，上游快取可能使變更稍晚出現。更新失敗時使用有效快取或 App 內建清單，仍可手動輸入。清單更新不會覆寫表單內容或已保存的伺服器設定。
 
 發布版使用固定簽章，需設定 `ANDROID_KEYSTORE_PATH`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 環境變數，再執行 `:app:assembleRelease`。CI 使用相同金鑰，額外透過 `ANDROID_KEYSTORE_BASE64` Secret 還原；金鑰及密碼不放入倉庫。請安全備份金鑰，Debug APK 與發布版簽章不同。
 

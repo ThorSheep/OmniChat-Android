@@ -5,6 +5,7 @@ import com.example.meetingtranscript.domain.*
 import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -216,6 +217,70 @@ class AccountViewModelTest {
         assertNotNull(profiles.entries["a"])
         assertTrue(auth.forgotten.isEmpty())
         assertTrue(auth.logouts.isEmpty())
+    }
+
+    @Test fun presetRefreshShowsFallbackAndDoesNotBlockAccountSelectionOrMutateProfiles() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var fetches = 0
+        val cached = ServerPresetSnapshot(listOf(ServerPreset("快取", "https://cached.invalid")), ServerPresetSource.CACHE)
+        val remote = ServerPresetSnapshot(listOf(ServerPreset("新清單", "https://new.invalid")), ServerPresetSource.REMOTE)
+        val catalog = object : ServerPresetRepository {
+            override suspend fun local() = cached
+            override suspend fun refresh(): ServerPresetSnapshot {
+                fetches++
+                entered.complete(Unit)
+                release.await()
+                return remote
+            }
+        }
+        val profiles = FakeProfiles()
+        val originalProfiles = profiles.entries.toMap()
+        val auth = FakeAuth().apply { states["b"] = signedIn("b") }
+        val model = AccountViewModel(profiles, auth, this, presets = catalog)
+        model.awaitIdle()
+        model.refreshServerPresets()
+        withTimeout(3000) { entered.await() }
+        assertEquals(cached, model.serverPresets.value.snapshot)
+        assertTrue(model.serverPresets.value.loading)
+        assertFalse(model.state.value.busy)
+        model.refreshServerPresets()
+        assertEquals(1, fetches)
+        model.select("b")
+        model.awaitIdle()
+        assertEquals("b", model.state.value.selectedId)
+        release.complete(Unit)
+        withTimeout(3000) { model.serverPresets.first { !it.loading } }
+        assertEquals(remote, model.serverPresets.value.snapshot)
+        assertEquals(originalProfiles, profiles.entries)
+        assertEquals(auth.states["b"], model.state.value.auth)
+        assertEquals(listOf("a", "b"), auth.restores)
+        assertTrue(auth.logouts.isEmpty())
+        assertTrue(auth.forgotten.isEmpty())
+    }
+
+    @Test fun failedPresetRefreshRetainsFallbackAndCanBeRetriedWithoutAccountError() = runBlocking {
+        var failRefresh = true
+        val fallback = ServerPresetSnapshot(emptyList(), ServerPresetSource.BUNDLED)
+        val catalog = object : ServerPresetRepository {
+            override suspend fun local() = fallback
+            override suspend fun refresh(): ServerPresetSnapshot {
+                if (failRefresh) throw IOException("offline")
+                return ServerPresetSnapshot(listOf(ServerPreset("遠端", "https://new.invalid")), ServerPresetSource.REMOTE)
+            }
+        }
+        val model = AccountViewModel(FakeProfiles(), FakeAuth(), this, presets = catalog)
+        model.awaitIdle()
+        model.refreshServerPresets()
+        withTimeout(3000) { model.serverPresets.first { !it.loading } }
+        assertEquals(fallback, model.serverPresets.value.snapshot)
+        assertNotNull(model.serverPresets.value.error)
+        assertNull(model.state.value.message)
+        failRefresh = false
+        model.refreshServerPresets()
+        withTimeout(3000) { model.serverPresets.first { !it.loading } }
+        assertEquals(ServerPresetSource.REMOTE, model.serverPresets.value.snapshot?.source)
+        assertNull(model.serverPresets.value.error)
     }
 
     private fun signedIn(serverId: String) = AuthState.SignedIn(serverId,

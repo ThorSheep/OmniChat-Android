@@ -145,7 +145,10 @@ interface TranscriptSubmissionRepository
 - 伺服器與討論室是不同概念，目標關係為 `ServerProfile -> AuthSession -> RemoteMeetingRoom`。
 - Server Profile 至少包含本機 UUID、顯示名稱及 HTTPS API base URL。
 - 新增伺服器彈窗可從集中管理的預設列表選取，目前提供使用者指定的 OmniChat Cloudflare 測試 API 網址。選取只填入表單網址，名稱空白才填入預設名稱，欄位仍可編輯；按儲存才建立 Server Profile，不自動連線或登入。預設不是最終產品端點，不覆寫已保存的伺服器；編輯既有設定沿用原 HTTPS 驗證及登出限制。
-- 預設伺服器由 `app/src/main/assets/server_presets.json` 管理，根節點為陣列，每項包含 `name`、`baseUrl`。沿用 HTTPS base URL 驗證；讀取失敗須提示且保留手動輸入。本批預設測試網址為 `https://specialist-introduces-receive-passport.trycloudflare.com/`；修改清單須重新建置發布，不自動修改既有 Server Profile。
+- 預設伺服器由 `app/src/main/assets/server_presets.json` 管理，根節點為陣列，每項包含字串 `name`、`baseUrl`。支援遠端清單的 App 從固定 HTTPS 網址 `https://raw.githubusercontent.com/ThorSheep/OmniChat-Android/main/app/src/main/assets/server_presets.json` 取得資料；首次需更新 App，之後修改此檔並推送 main 即可供重新取得，不必為清單變更發布 APK，仍可能受上游快取延遲影響。
+- 每次開啟新增伺服器視窗時先顯示本機有效快取，沒有時使用內建清單，同時背景更新；提供重新整理，進行中不重複請求。清單不使用帳號 busy 狀態，不影響登入、收音或其他帳號操作，也不覆寫正在輸入的欄位。編輯既有伺服器不觸發清單更新。
+- 清單網路與快取實作位於 data/platform，經 domain 介面交由 ViewModel 管理，UI 不直接讀檔或發送 HTTP。公開清單請求不帶登入憑證；限制大小為 64 KiB、最多 100 筆，逐筆沿用 HTTPS API URL 驗證後才更新快取。有效空陣列表示目前沒有預設項目；格式錯誤、逾時或連線失敗不得覆寫有效快取，須提供來源與提示，最後仍保留手動輸入。
+- 清單只提供新增表單捷徑，不自動修改既有 Server Profile、登入憑證、討論室或 outbox；已保存伺服器的網址仍由使用者明確編輯，沿用登出與資料保護規則。本批不實作既有伺服器自動換址，也不變更後端契約、錄音、GitHub Pages 設定或發布流程。
 - 不同 Server Profile 的 token、目前房間、outbox、訊息與歷史狀態必須隔離。
 - 使用者可編輯 Quick Tunnel URL；變更 URL 不得把舊 outbox 靜默改送到新伺服器。
 - 連線前可唯讀檢查 `/health` 與 `/ready`，但健康檢查失敗不得遺失本機資料。

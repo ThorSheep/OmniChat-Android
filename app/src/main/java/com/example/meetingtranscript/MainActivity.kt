@@ -180,7 +180,8 @@ class MainActivity : ComponentActivity() {
                 onDispose { ownerLifecycle.removeObserver(observer) }
             }
             val accountModel: AccountViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = AccountViewModelFactory(
-                services.profiles, services.auth, services.discussion::pause, services.discussion::retryCurrent))
+                services.profiles, services.auth, services.discussion::pause, services.discussion::retryCurrent,
+                presets = services.serverPresets))
             val accountState by accountModel.state.collectAsState()
             val meetingModel: MeetingViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = MeetingViewModelFactory(services.meetings, services.savedRooms, services.discussion))
             val meetingState by meetingModel.state.collectAsState()
