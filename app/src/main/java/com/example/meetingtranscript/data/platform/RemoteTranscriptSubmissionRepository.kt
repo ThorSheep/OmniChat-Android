@@ -6,6 +6,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.collect
 
 /** Application-scoped owner of the remote connection, durable submissions and recording state. */
 class RemoteTranscriptSubmissionRepository(
@@ -17,22 +18,50 @@ class RemoteTranscriptSubmissionRepository(
     private val retryBaseMs: Long = 1_000,
     private val messageStore: DiscussionMessageStore? = null,
     private val loadMessages: (suspend (TranscriptDestination, String?) -> RemotePage<MeetingMessage>)? = null,
+    private val speechUploads: SpeechUploadRepository? = null,
 ) : TranscriptSubmissionRepository {
     private val mutableState = MutableStateFlow(RemoteDiscussionState())
     val state = mutableState.asStateFlow()
     private var worker: Job? = null
     @Volatile private var stopCapture: (() -> Unit)? = null
     @Volatile private var client: RealtimeMeetingClient? = null
+    private var selectedCaptureMode = CaptureMode.SYSTEM
+
+    init {
+        if (speechUploads != null) scope.launch {
+            speechUploads.state.collect { audio ->
+                mutableState.update { if (it.target == audio.target) it.copy(audioRecords = audio.records) else it }
+            }
+        }
+    }
+
+    fun setCaptureMode(mode: CaptureMode) {
+        if (mutableState.value.capture == RemoteCaptureState.RECORDING) return
+        selectedCaptureMode = mode
+        mutableState.update { it.copy(captureMode = mode, audioLevel = 0f) }
+    }
+
+    fun audioMeter(target: TranscriptDestination, input: String, level: Float) {
+        mutableState.update { if (it.target == target && it.capture == RemoteCaptureState.RECORDING)
+            it.copy(input = input, audioLevel = level) else it }
+    }
+
+    fun speechBlocked(target: TranscriptDestination, code: String) = protect(target, code)
 
     fun open(target: TranscriptDestination) {
-        if (mutableState.value.target == target && worker?.isActive == true) return
+        if (mutableState.value.target == target && worker?.isActive == true) {
+            speechUploads?.open(target)
+            return
+        }
         if (mutableState.value.capture == RemoteCaptureState.RECORDING && mutableState.value.target != target) {
             scope.launch { stopRecording(); open(target) }
             return
         }
         worker?.cancel()
         client?.disconnect()
-        mutableState.value = RemoteDiscussionState(target = target, messages = messageStore?.read(target)?.messages.orEmpty())
+        mutableState.value = RemoteDiscussionState(target = target, messages = messageStore?.read(target)?.messages.orEmpty(), captureMode = selectedCaptureMode)
+        speechUploads?.open(target)
+        if (mutableState.value.blocked) return
         worker = scope.launch { runConnection(target) }
     }
 
@@ -47,7 +76,7 @@ class RemoteTranscriptSubmissionRepository(
     fun reportMessage(message: String) { mutableState.update { it.copy(message = message) } }
     fun recordingStopped() {
         stopCapture = null
-        mutableState.update { it.copy(capture = RemoteCaptureState.STOPPED, partialText = "") }
+        mutableState.update { it.copy(capture = RemoteCaptureState.STOPPED, partialText = "", audioLevel = 0f) }
     }
 
     /** Synchronous commit completes before a stop/switch can finish. The original segment is also kept in local history. */
@@ -68,6 +97,7 @@ class RemoteTranscriptSubmissionRepository(
     /** Stops recording first, waits for the old sender, then cancels its subscription. Does not leave REST membership. */
     suspend fun pause(): Int {
         stopRecording()
+        speechUploads?.pause()
         worker?.cancelAndJoin()
         worker = null
         val oldClient = client
@@ -79,7 +109,8 @@ class RemoteTranscriptSubmissionRepository(
         mutableState.update { it.copy(connection = SocketState.Disconnected, online = emptyList(), aiState = "idle", syncing = false) }
         val target = mutableState.value.target ?: return 0
         refreshRecords(target)
-        return mutableState.value.pendingCount
+        // Read the durable audio store as the collector may not have run yet.
+        return mutableState.value.records.count { it.status != SyncStatus.SYNCED } + (speechUploads?.pending(target) ?: 0)
     }
 
     fun clearView() {
@@ -90,10 +121,11 @@ class RemoteTranscriptSubmissionRepository(
         }
         worker?.cancel()
         client?.disconnect()
-        mutableState.value = RemoteDiscussionState()
+        speechUploads?.clearView()
+        mutableState.value = RemoteDiscussionState(captureMode = selectedCaptureMode)
     }
 
-    fun retryCurrent() { mutableState.value.target?.let(::open) }
+    fun retryCurrent() { mutableState.value.target?.let { speechUploads?.retry(it); open(it) } }
     private fun refreshRecords(target: TranscriptDestination) {
         val records = store.all().filter { it.target == target }
         mutableState.update { if (it.target == target) it.copy(records = records) else it }
@@ -211,7 +243,7 @@ class RemoteTranscriptSubmissionRepository(
             catch (error: Exception) {
                 if (mutableState.value.target != target) return
                 val code = (error as? AuthApiException)?.code
-                if (code in setOf("SESSION_REVOKED", "TOKEN_INVALID", "UNAUTHORIZED", "ACCOUNT_DISABLED", "USER_DISABLED", "ACCOUNT_CHANGED", "SERVER_CHANGED", "ROOM_CLOSED", "NOT_ROOM_MEMBER")) {
+                if (code in setOf("SESSION_REVOKED", "TOKEN_INVALID", "UNAUTHORIZED", "ACCOUNT_DISABLED", "USER_DISABLED", "ACCOUNT_CHANGED", "SERVER_CHANGED", "ROOM_CLOSED", "ROOM_NOT_FOUND", "NOT_ROOM_MEMBER")) {
                     protect(target, code ?: "UNAUTHORIZED")
                     return
                 }
@@ -238,6 +270,7 @@ class RemoteTranscriptSubmissionRepository(
             message = "收音已停止（$code）。請更新討論室狀態或重新登入；未送文字保留於原討論室。") }
         scope.launch {
             stopRecording()
+            speechUploads?.pause()
             if (code in setOf("SESSION_REVOKED", "TOKEN_INVALID", "UNAUTHORIZED", "ACCOUNT_DISABLED", "USER_DISABLED")) revokeAuth(target.serverId)
             protectedWorker?.cancel()
             protectedClient?.disconnect()

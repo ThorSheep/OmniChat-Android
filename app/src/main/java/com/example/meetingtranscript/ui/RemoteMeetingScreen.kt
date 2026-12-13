@@ -261,8 +261,8 @@ fun RemoteMeetingScreen(
         confirmButton = { TextButton(onClick = { confirmLeave = false; onLeave() }) { Text("確認退出") } },
         dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("取消") } })
     meeting.pendingChangeCount?.let { count ->
-        if (isForeground) AlertDialog(onDismissRequest = onCancelChange, title = { Text("還有 $count 段文字未送出") },
-            text = { Text("收音已停止。繼續後文字保留於原房間，重新加入原討論室後才能重送。") },
+        if (isForeground) AlertDialog(onDismissRequest = onCancelChange, title = { Text("還有 $count 段資料未送出") },
+            text = { Text("收音已停止。繼續後文字與錄音保留於原房間，重新加入原討論室後才能重送。") },
             confirmButton = { TextButton(onClick = onConfirmChange) { Text("保留資料並繼續") } },
             dismissButton = { TextButton(onClick = onCancelChange) { Text("取消") } })
     }

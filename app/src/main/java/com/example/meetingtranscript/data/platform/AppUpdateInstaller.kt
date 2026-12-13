@@ -13,7 +13,8 @@ import java.io.File
 class AppUpdateInstaller(private val context: Context) {
     fun pendingCount(): Int = RemoteTranscriptOutbox(context).all().count {
         it.status != com.example.meetingtranscript.domain.SyncStatus.SYNCED
-    } + context.getSharedPreferences("transcript_outbox", Context.MODE_PRIVATE).all.size
+    } + context.getSharedPreferences("transcript_outbox", Context.MODE_PRIVATE).all.size +
+        SpeechAudioOutbox(context).all().count { it.status != com.example.meetingtranscript.domain.SpeechUploadStatus.COMPLETED }
 
     @Suppress("DEPRECATION")
     fun verify(path: String) {

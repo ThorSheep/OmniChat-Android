@@ -94,6 +94,7 @@ import com.example.meetingtranscript.ui.rememberDiscussionTranscriptState
 import com.example.meetingtranscript.domain.RemoteCaptureState
 import com.example.meetingtranscript.domain.TranscriptDestination
 import com.example.meetingtranscript.domain.UpdateInstallLaunch
+import com.example.meetingtranscript.domain.CaptureMode
 import com.example.meetingtranscript.data.platform.AppUpdateInstaller
 import com.example.meetingtranscript.data.platform.GitHubAppUpdateRepository
 import com.example.meetingtranscript.data.platform.RoomQrScanner
@@ -127,13 +128,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
+            val appContext = applicationContext
             val roomRepository = remember { SharedPreferencesMeetingRoomRepository(applicationContext) }
             val settingsRepository = remember { AppSettingsRepository(applicationContext) }
-            val viewModel: TranscriptViewModel = viewModel(factory = TranscriptViewModelFactory(roomRepository, settingsRepository))
+            val viewModel: TranscriptViewModel = viewModel(factory = TranscriptViewModelFactory(roomRepository, settingsRepository,
+                recordingActive = { AccountServices.get(appContext).discussion.state.value.capture == RemoteCaptureState.RECORDING }))
             latestViewModel = viewModel
             val state by viewModel.uiState.collectAsState()
             val services = remember { AccountServices.get(applicationContext) }
-            val appContext = applicationContext
             val qrScanner = remember { RoomQrScanner(this@MainActivity) }
             val updateModel: AppUpdateViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = AppUpdateViewModelFactory(
                 GitHubAppUpdateRepository(appContext),
@@ -186,6 +188,9 @@ class MainActivity : ComponentActivity() {
             val meetingModel: MeetingViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = MeetingViewModelFactory(services.meetings, services.savedRooms, services.discussion))
             val meetingState by meetingModel.state.collectAsState()
             val discussionState by meetingModel.discussionState.collectAsState()
+            LaunchedEffect(state.captureMode, discussionState.capture) {
+                services.discussion.setCaptureMode(state.captureMode)
+            }
             val signedIn = accountState.auth as? AuthState.SignedIn
             val historyModel: com.example.meetingtranscript.presentation.RemoteHistoryViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                 factory = com.example.meetingtranscript.presentation.RemoteHistoryViewModelFactory(services.meetings, services.auth, services.profiles))
@@ -391,8 +396,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         "settings" -> SettingsScreen(state.themeMode, viewModel::setThemeMode,
-                            { Thread { TranscriptOutbox(applicationContext).flush() }.start() }, accountState, accountModel,
-                            updateState, updateModel)
+                            { services.discussion.retryCurrent(); Thread { TranscriptOutbox(appContext).flush() }.start() }, accountState, accountModel,
+                            updateState, updateModel, state.captureMode, viewModel::setCaptureMode,
+                            !state.isTranscribing && discussionState.capture != RemoteCaptureState.RECORDING, state.message)
                         else -> Text("請選擇下方功能。", Modifier.padding(24.dp))
                     } } }
                     }
@@ -433,8 +439,13 @@ class MainActivity : ComponentActivity() {
                 services.discussion.reportMessage("討論室狀態已改變，請確認登入與目前討論室後再開始收音。")
                 return
             }
-            if (discussion.connection !is com.example.meetingtranscript.domain.SocketState.Joined || discussion.syncing) {
+            val mode = latestViewModel?.uiState?.value?.captureMode ?: CaptureMode.SYSTEM
+            if (mode == CaptureMode.SYSTEM && (discussion.connection !is com.example.meetingtranscript.domain.SocketState.Joined || discussion.syncing)) {
                 services.discussion.reportMessage("討論室尚未完成連線或同步，請等候完成後再開始收音。")
+                return
+            }
+            if (mode == CaptureMode.SPEECH_UPLOAD && discussion.room?.status != com.example.meetingtranscript.domain.RemoteRoomStatus.OPEN) {
+                services.discussion.reportMessage("請先在線上完成討論室加入與同步，再使用錄音上傳模式。")
                 return
             }
             val intent = Intent(this, TranscriptionForegroundService::class.java)

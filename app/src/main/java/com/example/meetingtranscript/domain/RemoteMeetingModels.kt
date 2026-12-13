@@ -73,8 +73,12 @@ data class RemoteDiscussionState(
     val messages: List<MeetingMessage> = emptyList(),
     val aiState: String = "idle",
     val syncing: Boolean = false,
+    val captureMode: CaptureMode = CaptureMode.SYSTEM,
+    val audioLevel: Float = 0f,
+    val audioRecords: List<SpeechAudioRecord> = emptyList(),
 ) {
-    val pendingCount: Int get() = records.count { it.status != SyncStatus.SYNCED }
+    val pendingCount: Int get() = records.count { it.status != SyncStatus.SYNCED } +
+        audioRecords.count { it.status != SpeechUploadStatus.COMPLETED }
     val unmergedRecords: List<RemoteDeliveryRecord> get() {
         val ids = messages.map { it.id }.toSet()
         return records.filter { it.ack?.messageId !in ids }

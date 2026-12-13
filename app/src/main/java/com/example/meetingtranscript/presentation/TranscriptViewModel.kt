@@ -8,6 +8,7 @@ import com.example.meetingtranscript.data.platform.ThemeMode
 import com.example.meetingtranscript.domain.MeetingRoom
 import com.example.meetingtranscript.domain.MeetingRoomRepository
 import com.example.meetingtranscript.domain.TranscriptSession
+import com.example.meetingtranscript.domain.CaptureMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,16 +23,29 @@ data class TranscriptUiState(
     val selectedRoomId: String? = null,
     val activeRoomId: String? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val captureMode: CaptureMode = CaptureMode.SYSTEM,
     val message: String? = null,
 )
 
-class TranscriptViewModel(private val meetingRooms: MeetingRoomRepository, private val settings: AppSettingsRepository) : ViewModel() {
+class TranscriptViewModel(private val meetingRooms: MeetingRoomRepository, private val settings: AppSettingsRepository,
+    private val recordingActive: () -> Boolean = { false }) : ViewModel() {
     private val _uiState = MutableStateFlow(TranscriptUiState())
     val uiState: StateFlow<TranscriptUiState> = _uiState.asStateFlow()
 
-    init { _uiState.value = _uiState.value.copy(rooms = meetingRooms.list(), themeMode = settings.themeMode(), selectedRoomId = settings.lastRoomId()) }
+    init { _uiState.value = _uiState.value.copy(rooms = meetingRooms.list(), themeMode = settings.themeMode(),
+        selectedRoomId = settings.lastRoomId(), captureMode = settings.captureMode()) }
 
     fun setThemeMode(mode: ThemeMode) { settings.setThemeMode(mode); _uiState.value = _uiState.value.copy(themeMode = mode) }
+
+    fun setCaptureMode(mode: CaptureMode) {
+        try {
+            if (!persistCaptureModeIfStopped(mode, _uiState.value.isTranscribing || recordingActive(), settings::setCaptureMode)) {
+                fail("請先停止收音，再切換辨識模式。")
+                return
+            }
+            _uiState.value = _uiState.value.copy(captureMode = mode, message = null)
+        } catch (_: Exception) { fail("辨識模式儲存失敗，請重試。") }
+    }
 
     fun addRoom(displayName: String, serverUrl: String, userDisplayName: String): Boolean {
         val name = displayName.trim()
@@ -96,7 +110,15 @@ class TranscriptViewModel(private val meetingRooms: MeetingRoomRepository, priva
     }
 }
 
-class TranscriptViewModelFactory(private val meetingRooms: MeetingRoomRepository, private val settings: AppSettingsRepository) : ViewModelProvider.Factory {
+/** Also checks the application-scoped recording state when Activity broadcasts were missed. */
+internal fun persistCaptureModeIfStopped(mode: CaptureMode, recording: Boolean, persist: (CaptureMode) -> Unit): Boolean {
+    if (recording) return false
+    persist(mode)
+    return true
+}
+
+class TranscriptViewModelFactory(private val meetingRooms: MeetingRoomRepository, private val settings: AppSettingsRepository,
+    private val recordingActive: () -> Boolean = { false }) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T = TranscriptViewModel(meetingRooms, settings) as T
+    override fun <T : ViewModel> create(modelClass: Class<T>): T = TranscriptViewModel(meetingRooms, settings, recordingActive) as T
 }

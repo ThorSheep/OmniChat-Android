@@ -190,32 +190,54 @@ internal fun discussionElapsed(state: RemoteDiscussionState): String {
 @Composable
 fun DiscussionCaptureControls(state: RemoteDiscussionState, canStart: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
     val recording = state.capture == RemoteCaptureState.RECORDING
+    val uploading = state.captureMode == CaptureMode.SPEECH_UPLOAD
     val unavailableReason = when {
         recording -> null
         state.blocked -> "目前討論狀態不允許收音，請確認登入與討論室狀態。"
         state.target == null -> "尚未連接討論室，請先加入討論室。"
-        state.connection !is SocketState.Joined -> "討論室尚未連線完成，請等候連線或重試。"
-        state.syncing -> "正在同步討論訊息，完成後才能開始收音。"
+        uploading && state.room?.status != RemoteRoomStatus.OPEN -> "請先在線上完成討論室加入與同步。"
+        !uploading && state.connection !is SocketState.Joined -> "討論室尚未連線完成，請等候連線或重試。"
+        !uploading && state.syncing -> "正在同步討論訊息，完成後才能開始收音。"
         !canStart -> "目前討論室尚未準備完成，請確認登入與房間狀態。"
         else -> null
     }
-    Surface(tonalElevation = 3.dp) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (recording) "收音服務執行中 · ${state.input} · ${discussionElapsed(state)}" else "收音已停止", style = MaterialTheme.typography.bodyMedium)
-            if (unavailableReason != null || state.message != null) {
-                Column(Modifier.fillMaxWidth().heightIn(max = 96.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    unavailableReason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val controlHeight = minOf(maxHeight, maxOf(160.dp, minOf(320.dp, maxHeight * 0.5f)))
+        Surface(modifier = Modifier.heightIn(max = controlHeight), tonalElevation = 3.dp) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (uploading) "錄音上傳辨識" else "系統語音辨識", style = MaterialTheme.typography.labelLarge)
+                    Text(if (recording) "收音服務執行中 · ${state.input} · ${discussionElapsed(state)}" else "收音已停止", style = MaterialTheme.typography.bodyMedium)
+                    if (unavailableReason != null || state.message != null) {
+                        Column(Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            unavailableReason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                    if (uploading && recording) LinearProgressIndicator(progress = { state.audioLevel.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    if (state.pendingCount > 0) Text("待處理 ${state.pendingCount} 段 · 文字／錄音保留於原目的地", style = MaterialTheme.typography.bodySmall)
+                    val audioPending = state.audioRecords.filter { it.status != SpeechUploadStatus.COMPLETED }
+                    if (audioPending.isNotEmpty()) {
+                        Column {
+                            Text("錄音：${audioPending.count { it.status == SpeechUploadStatus.UPLOADING }} 段上傳／辨識中、${audioPending.count { it.status == SpeechUploadStatus.PENDING }} 段待送、${audioPending.count { it.status == SpeechUploadStatus.FAILED }} 段失敗",
+                                style = MaterialTheme.typography.bodySmall)
+                            audioPending.firstOrNull { it.errorCode != null }?.errorCode?.let {
+                                Text("錄音處理提示：$it；原檔保留。暫時錯誤會自動重試，其他錯誤請先修正再按「重試連線／待送」。", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (uploading && state.connection !is SocketState.Joined && !state.blocked)
+                        Text("連線尚未恢復，錄音先保存在本機。", style = MaterialTheme.typography.bodySmall)
                 }
-            }
-            if (state.pendingCount > 0) Text("待處理 ${state.pendingCount} 段 · 原文保留於本機", style = MaterialTheme.typography.bodySmall)
-            Button(onClick = if (recording) onStop else onStart, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                enabled = recording || (canStart && state.connection is SocketState.Joined && !state.syncing && !state.blocked),
-                colors = ButtonDefaults.buttonColors(containerColor = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)) {
-                Icon(if (recording) Icons.Outlined.Stop else Icons.Outlined.Mic, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (recording) "停止收音" else "開始收音")
+                Button(onClick = if (recording) onStop else onStart, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    enabled = recording || (canStart && !state.blocked && (if (uploading) state.room?.status == RemoteRoomStatus.OPEN else state.connection is SocketState.Joined && !state.syncing)),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)) {
+                    Icon(if (recording) Icons.Outlined.Stop else Icons.Outlined.Mic, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (recording) "停止收音" else "開始收音")
+                }
             }
         }
     }

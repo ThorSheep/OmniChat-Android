@@ -21,6 +21,8 @@ import com.example.meetingtranscript.domain.TranscriptSegment
 import com.example.meetingtranscript.domain.TranscriptSession
 import com.example.meetingtranscript.domain.TranscriptDestination
 import com.example.meetingtranscript.domain.SocketState
+import com.example.meetingtranscript.domain.CaptureMode
+import com.example.meetingtranscript.domain.SpeechAudioRecord
 import java.time.Instant
 import java.util.UUID
 import java.net.HttpURLConnection
@@ -37,6 +39,8 @@ class TranscriptionForegroundService : Service() {
     private lateinit var audioInput: SystemAudioCaptureService
     private var sessionId: String? = null
     private var listening = false
+    private var captureMode = CaptureMode.SYSTEM
+    private var pcmRecorder: PcmUtteranceRecorder? = null
     private var waitingForReady = false
     private val readyTimeout = Runnable {
         if (listening && waitingForReady) {
@@ -75,7 +79,9 @@ class TranscriptionForegroundService : Service() {
                 remoteTarget = if (remoteServer != null && remoteUser != null && meetingRoomId != null && serverUrl != null)
                     TranscriptDestination(remoteServer, remoteUser, meetingRoomId!!, serverUrl!!) else null
                 val target = remoteTarget
-                if (target != null && (remote.state.value.target != target || remote.state.value.blocked || remote.state.value.connection !is SocketState.Joined)) {
+                captureMode = if (target == null) CaptureMode.SYSTEM else AppSettingsRepository(applicationContext).captureMode()
+                if (target != null && (remote.state.value.target != target || remote.state.value.blocked ||
+                        (captureMode == CaptureMode.SYSTEM && remote.state.value.connection !is SocketState.Joined))) {
                     publish(EVENT_ERROR, message = "請先等候討論室連線成功，再開始收音。")
                     stopSelf()
                 } else if (meetingRoomId != null) startTranscription() else stopSelf()
@@ -95,6 +101,10 @@ class TranscriptionForegroundService : Service() {
         } catch (_: IllegalStateException) {
             publish(EVENT_ERROR, message = "系統不允許啟動收音服務，請回到討論畫面後重試。")
             stopTranscription()
+            return
+        }
+        if (captureMode == CaptureMode.SPEECH_UPLOAD) {
+            startPcmCapture()
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -123,6 +133,38 @@ class TranscriptionForegroundService : Service() {
         }
         publish(EVENT_STARTED, device = audioInput.currentInputName())
         beginRecognition()
+    }
+
+    private fun startPcmCapture() {
+        val target = remoteTarget ?: run { stopTranscription(); return }
+        val services = AccountServices.get(applicationContext)
+        try {
+            services.speechUploads.open(target)
+            remote.setCaptureMode(CaptureMode.SPEECH_UPLOAD)
+            listening = true
+            remote.recordingStarted(target, "正在確認實際收音裝置", ::stopTranscription)
+            val recorder = PcmUtteranceRecorder(applicationContext,
+                onUtterance = { started, duration, rate, bytes ->
+                    services.speechUploads.enqueue(SpeechAudioRecord(target = target, startedAt = started,
+                        durationMs = duration, sampleRate = rate), bytes)
+                },
+                onMeter = { name, level -> remote.audioMeter(target, name, level) },
+                onFailure = { message -> mainHandler.post {
+                    if (remoteTarget == target) {
+                        publish(EVENT_ERROR, message = message)
+                        if (listening) stopTranscription()
+                    }
+                } })
+            pcmRecorder = recorder
+            recorder.start()
+            publish(EVENT_STARTED, device = "正在確認實際收音裝置")
+            publish(EVENT_STATUS, message = "錄音上傳模式：停頓後自動切段；離線時保存在本機，連線恢復後驗證原討論室再送出。")
+        } catch (error: Exception) {
+            android.util.Log.w("OmniChatPCM", "start_failed:${error.javaClass.simpleName}")
+            val reason = error.message?.takeIf { it in setOf("裝置不支援 16 kHz 單聲道錄音。", "無法初始化錄音器。", "無法啟動麥克風。") }
+            publish(EVENT_ERROR, message = reason ?: "無法啟動錄音上傳模式，請確認麥克風／藍牙權限、音訊裝置及儲存空間。")
+            stopTranscription()
+        }
     }
 
     private fun beginRecognition() {
@@ -301,7 +343,13 @@ class TranscriptionForegroundService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         if (!listening) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return }
         listening = false
-        runCatching { recognizer.cancel(); recognizer.destroy() }
+        try { pcmRecorder?.stop(); pcmRecorder = null }
+        catch (_: Exception) {
+            listening = true
+            publish(EVENT_ERROR, message = "錄音仍在保存，請稍後再停止或切換。")
+            return
+        }
+        if (::recognizer.isInitialized) runCatching { recognizer.cancel(); recognizer.destroy() }
         sessionId?.let { repository.finish(it, Instant.now()) }
         if (remoteTarget != null) remote.recordingStopped()
         publish(EVENT_STOPPED)

@@ -15,6 +15,17 @@ class AccountServices private constructor(context: Context) {
         KeystoreRefreshTokenStore(context.applicationContext),
     )
     val meetings = RemoteMeetingRepository(http, auth)
+    val speechOutbox = SpeechAudioOutbox(context.applicationContext)
+    private val speechApi = SpeechUploadApi(profiles, auth, speechOutbox)
+    val speechUploads = SpeechUploadRepository(speechOutbox, speechApi::upload, { target ->
+        val profile = profiles.list().firstOrNull { it.id == target.serverId } ?: throw AuthApiException("SERVER_CHANGED")
+        if (normalizeServerUrl(profile.baseUrl) != target.baseUrl) throw AuthApiException("SERVER_CHANGED")
+        val session = auth.current(target.serverId) as? AuthState.SignedIn ?: throw AuthApiException("UNAUTHORIZED")
+        if (session.user.id != target.userId) throw AuthApiException("ACCOUNT_CHANGED")
+        val current = meetings.current(target.serverId) ?: throw AuthApiException("NOT_ROOM_MEMBER")
+        if (current.id != target.roomId) throw AuthApiException("NOT_ROOM_MEMBER")
+        if (current.status != com.example.meetingtranscript.domain.RemoteRoomStatus.OPEN) throw AuthApiException("ROOM_CLOSED")
+    }, ::handleSpeechBlocked, diagnostic = { code -> android.util.Log.w("SpeechUpload", code) })
     val savedRooms = SharedPreferencesSavedDiscussionRooms(context.applicationContext)
     val messageStore = DiscussionMessageStore(context.applicationContext)
     val discussion = RemoteTranscriptSubmissionRepository(
@@ -35,7 +46,12 @@ class AccountServices private constructor(context: Context) {
             auth.authorized(target.serverId, target.userId) { Unit }
             meetings.messages(target.serverId, target.roomId, cursor)
         },
+        speechUploads = speechUploads,
     )
+
+    private fun handleSpeechBlocked(target: com.example.meetingtranscript.domain.TranscriptDestination, code: String) {
+        discussion.speechBlocked(target, code)
+    }
 
     companion object {
         @Volatile private var instance: AccountServices? = null
